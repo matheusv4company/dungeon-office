@@ -398,10 +398,10 @@ export class OfficeScene extends Phaser.Scene {
     this.makeLightTexture("lightSmall", 190);
     this.buildFloorInto(0, () => {
       if (this.paintedMap) {
-        this.add.image(0, 0, "painted_beach").setOrigin(0, 0).setDepth(0);
+        this.add.image(0, 0, this.txNatal("painted_beach")).setOrigin(0, 0).setDepth(0);
         // copa das palmeiras por CIMA do personagem (depth 9000 > jogador, < UI 10000):
         // o tronco tem colisão; a copa não, e o personagem some atrás das folhas.
-        this.add.image(0, 0, "painted_canopy").setOrigin(0, 0).setDepth(9000);
+        this.add.image(0, 0, this.txNatal("painted_canopy")).setOrigin(0, 0).setDepth(9000);
         this.addStaircase(16, 14, false, "▼ Escritório", 16, 23); // chega no piso, abaixo da parede norte
       } else {
         this.add.tileSprite(0, 0, W, OY * T, "sand1").setOrigin(0).setDepth(0);
@@ -411,7 +411,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.buildFloorInto(1, () => {
       if (this.paintedMap) {
-        this.add.image(0, OY * T, "painted_office").setOrigin(0, 0).setDepth(0);
+        this.add.image(0, OY * T, this.txNatal("painted_office")).setOrigin(0, 0).setDepth(0);
         this.addStaircase(16, OY + 5, true, "▲ Praia", 16, 13); // sobe pra praia (dentro da sala, longe da parede)
         this.addStaircase(16, OY + 17, false, "▼ Cripta", 16, 42); // desce pra cripta
         // As paredes das 3 salas de reunião (com porta) já vêm na colisão detectada por pixel
@@ -428,7 +428,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.buildFloorInto(2, () => {
       if (this.paintedMap) {
-        this.add.image(0, CRYPT_Y0 * T, "painted_crypt").setOrigin(0, 0).setDepth(0);
+        this.add.image(0, CRYPT_Y0 * T, this.txNatal("painted_crypt")).setOrigin(0, 0).setDepth(0);
         this.addStaircase(16, CRYPT_Y0 + 2, true, "▲ Escritório", 16, 32); // sobe pro escritório
       } else {
         this.add.tileSprite(0, CRYPT_Y0 * T, W, (ROWS - CRYPT_Y0) * T, "crypt0").setOrigin(0).setDepth(0);
@@ -441,6 +441,9 @@ export class OfficeScene extends Phaser.Scene {
         });
       }
     });
+
+    // enfeites de Natal: ANTES do collider abaixo, que fotografa this.obstacles
+    this.buildXmasProps();
 
     // ---- player ----
     ensureCharAnims(this, this.charIndex);
@@ -2856,6 +2859,83 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Coloca um sprite DCSS (monstro/altar) num tile, com leve flutuacao opcional. */
+  /**
+   * Textura do andar respeitando o tema de Natal. Cai na versao normal quando a flag
+   * esta off OU quando o asset natalino nao carregou (rede falhou no boot) — o
+   * escritorio nunca abre sem chao por causa de enfeite.
+   */
+  private txNatal(base: string): string {
+    const alt = base + "_xmas";
+    return getFlags().xmas && this.textures.exists(alt) ? alt : base;
+  }
+
+  /**
+   * Enfeites de Natal que sao OBJETOS do mundo, nao parte do fundo pintado: ficam no
+   * y-sort (voce passa atras deles) e tem colisao no pe, entao ninguem atravessa o
+   * Papai Noel como se fosse tapete. Posicoes escolhidas em cima do mapa de colisao
+   * (COLLISION) — todas em chao livre, sem fechar passagem.
+   */
+  private buildXmasProps() {
+    if (!getFlags().xmas) return;
+    // PRAIA: o trenó estacionado na neve, as renas atreladas à frente e o Papai Noel ao lado
+    this.addXmasProp("xmas_treno", 15.5, 10, 96, 26);
+    this.addXmasProp("xmas_rena", 18.3, 10, 30, 14, 0);
+    this.addXmasProp("xmas_rena", 20.0, 10, 30, 14, 600);
+    this.addXmasProp("xmas_noel", 12.8, 10, 24, 16, 1100);
+    // ESCRITÓRIO: a árvore no salão aberto, fora das salas de reunião (sala azul só
+    // começa na linha 30) e longe das portas
+    this.addXmasProp("xmas_arvore", 6, 27, 38, 18);
+    this.addXmasLuz(6, 27);
+    // CRIPTA: o Grinch espiando a montanha de presentes
+    this.addXmasProp("xmas_grinch", 23, 52, 28, 16, 300);
+  }
+
+  /**
+   * Um enfeite: ancorado pelo PE (origin 0.5,1) na base do tile, profundidade pela
+   * linha do chao (y-sort) e um retangulo invisivel de colisao menor que o desenho —
+   * so a base encosta, como nos tumulos da cripta.
+   */
+  private addXmasProp(key: string, c: number, r: number, hbW: number, hbH: number, balanco = -1) {
+    if (!this.textures.exists(key)) return; // asset faltou: ignora em silencio
+    const x = c * T + T / 2;
+    const yBase = (r + 1) * T;
+    const img = this.add.image(x, yBase, key).setOrigin(0.5, 1).setDepth(yBase);
+    if (balanco >= 0) {
+      // respiro sutil (2px) pra nao parecer adesivo colado no chao
+      this.tweens.add({
+        targets: img,
+        y: { from: yBase, to: yBase - 2 },
+        duration: 1400,
+        delay: balanco,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.inOut",
+      });
+    }
+    const hb = this.add.rectangle(x, yBase - hbH / 2, hbW, hbH).setVisible(false);
+    this.physics.add.existing(hb, true);
+    this.obstacles.push(hb);
+  }
+
+  /** Brilho pulsante das luzes da arvore (usa a textura de luz que a cena ja cria). */
+  private addXmasLuz(c: number, r: number) {
+    if (!this.textures.exists("lightSmall")) return;
+    const luz = this.add
+      .image(c * T + T / 2, (r + 1) * T - 40, "lightSmall")
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setTint(0xffd36e)
+      .setAlpha(0.35)
+      .setDepth((r + 1) * T - 1);
+    this.tweens.add({
+      targets: luz,
+      alpha: { from: 0.22, to: 0.5 },
+      duration: 1800,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.inOut",
+    });
+  }
+
   private addMon(key: string, c: number, r: number, scale: number, float = false) {
     const x = c * T + T / 2;
     const y = r * T + T / 2;

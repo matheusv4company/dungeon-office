@@ -99,7 +99,32 @@ export class BootScene extends Phaser.Scene {
     await loadConfig();
     // Em dev, deixa os flags inspecionaveis no console (window.__gam.flags).
     registerGam({ flags: getFlags, reloadConfig: loadConfig });
+    // Tema de Natal: so AGORA da pra saber se esta ligado (os flags chegam por rede,
+    // depois do preload), entao a arte natalina e baixada sob demanda. Fora da
+    // temporada ninguem paga os 3,6MB.
+    if (getFlags().xmas) await this.carregaNatal();
     console.log("[BootScene] assets carregados -> seleção", getFlags());
     this.scene.start("select");
+  }
+
+  /**
+   * Baixa a arte do tema de Natal. NUNCA trava o boot: se algum arquivo faltar, segue
+   * sem ele — a cena testa cada textura antes de usar e cai no visual normal.
+   */
+  private carregaNatal(): Promise<void> {
+    return new Promise((resolve) => {
+      this.load.image("painted_beach_xmas", "assets/painted/beach_xmas.png");
+      this.load.image("painted_office_xmas", "assets/painted/office_xmas.png");
+      this.load.image("painted_crypt_xmas", "assets/painted/crypt_xmas.png");
+      this.load.image("painted_canopy_xmas", "assets/painted/canopy_xmas.png");
+      for (const n of ["noel", "rena", "treno", "grinch", "arvore"]) {
+        this.load.image("xmas_" + n, `assets/xmas/${n}.png`);
+      }
+      this.load.once("complete", () => resolve());
+      this.load.on("loaderror", (f: { key?: string }) =>
+        console.warn("[natal] asset faltando:", f?.key),
+      );
+      this.load.start();
+    });
   }
 }

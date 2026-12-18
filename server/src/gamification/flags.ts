@@ -21,6 +21,7 @@ export type GamifFlags = {
   shareAudio: boolean; // F3 V2 — compartilhamento de tela com AUDIO (aba/sistema)
   emotes: boolean; // F7 V2 — emoji flutuante em cima do personagem
   meetingScribe: boolean; // F8 V2 - transcricao/ata automatica das reunioes
+  xmas: boolean; // tema de Natal (arte dos 3 andares + enfeites no mapa)
 };
 
 // Desliga com "0", "false", "off" ou "no" (qualquer caixa); qualquer outro valor —
@@ -31,6 +32,24 @@ function ligado(nome: string): boolean {
   const v = process.env[nome];
   if (v == null) return true;
   return !DESLIGA.has(v.trim().toLowerCase());
+}
+
+/**
+ * Tema de Natal: sem a var XMAS definida, liga SOZINHO na temporada (1/dez a 6/jan no
+ * fuso do time) e se apaga sozinho depois — ninguem precisa lembrar de desligar em
+ * janeiro, e em dezembro do ano que vem ele volta por conta propria.
+ * XMAS=1 forca ligado fora de epoca; XMAS=0 forca desligado mesmo em dezembro.
+ */
+export function natalNaTemporada(agora: Date = new Date()): boolean {
+  const [mes, dia] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(agora)
+    .split("-")
+    .map(Number);
+  return mes === 12 || (mes === 1 && dia <= 6); // ate o Dia de Reis
 }
 
 /** Le os flags do ambiente. GAMIF_ALL desligado e o kill switch mestre (desliga tudo). */
@@ -56,5 +75,7 @@ export function getFlags(): GamifFlags {
     shareAudio: ligado("SHARE_AUDIO"),
     emotes: ligado("EMOTES"),
     meetingScribe: ligado("MEETING_SCRIBE"),
+    // sazonal, NAO gated pelo GAMIF_ALL: sem a var, quem decide e o calendario
+    xmas: process.env.XMAS == null ? natalNaTemporada() : ligado("XMAS"),
   };
 }

@@ -20,6 +20,7 @@ export type GamifFlags = {
   shareAudio: boolean; // F3 V2 — compartilhamento de tela com AUDIO (aba/sistema)
   emotes: boolean; // F7 V2 — emoji flutuante em cima do personagem
   meetingScribe: boolean; // F8 V2 - transcricao/ata automatica das reunioes
+  xmas: boolean; // tema de Natal — QUEM MANDA e o servidor (calendario), nao o cliente
 };
 
 // Default: tudo LIGADO (mesmo default do servidor). Se o /config falhar no boot, o jogo
@@ -41,6 +42,10 @@ const TODOS_ON: GamifFlags = {
   shareAudio: true,
   emotes: true,
   meetingScribe: true,
+  // Excecao ao "tudo on": o Natal e SAZONAL e quem sabe a data e o servidor. Se o
+  // /config falhar, o escritorio abre normal em vez de virar Natal em pleno junho
+  // (e nao gasta o download de 3,6MB da arte natalina a toa).
+  xmas: false,
 };
 
 let flags: GamifFlags = { ...TODOS_ON };
