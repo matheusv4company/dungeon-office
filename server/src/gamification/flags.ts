@@ -38,14 +38,14 @@ function ligado(nome: string): boolean {
 }
 
 /**
- * Enfeite da época, que troca sozinho pela data no fuso do time: Natal de 1 a 24/dez, Ano Novo de
- * 25/dez a 6/jan, nada no resto do ano. TEMA=natal ou TEMA=anonovo força um deles; TEMA=0 tira.
+ * Enfeite da época, que troca sozinho pela data no fuso do time: Natal de 1 a 25/dez, Ano Novo de
+ * 26/dez a 6/jan, nada no resto do ano. TEMA=natal ou TEMA=anonovo força um deles; TEMA=0 tira.
  */
 export function currentTheme(today = todayBR()): Theme {
   const forced = process.env.TEMA?.trim().toLowerCase();
   if (forced) return forced === "natal" || forced === "anonovo" ? forced : "";
   const md = today.slice(5);
-  if (md >= "12-25" || md <= "01-06") return "anonovo";
+  if (md >= "12-26" || md <= "01-06") return "anonovo";
   return md >= "12-01" ? "natal" : "";
 }
 

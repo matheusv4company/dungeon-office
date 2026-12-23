@@ -22,7 +22,7 @@ em $1,80 nunca chegou perto. **Sobra ~$1,57** pra ajustes que você pedir de man
 
 ## 🎛️ Reversibilidade (3 camadas)
 - **Env:** `PAINTED_MAP=0` no Coolify → volta o visual antigo **sem rebuild**.
-- **Enfeite da época:** troca sozinho pela data (Natal 1 a 24/12, Ano Novo 25/12 a 6/1). `TEMA=0` tira, `TEMA=natal` ou `TEMA=anonovo` força. Vale pra quem recarregar a página.
+- **Enfeite da época:** troca sozinho pela data (Natal 1 a 25/12, Ano Novo 26/12 a 6/1). `TEMA=0` tira, `TEMA=natal` ou `TEMA=anonovo` força. Vale pra quem recarregar a página.
 - **Git:** commit atômico `4a151a5` → `git revert 4a151a5`.
 - O renderer antigo (tiles DCSS + rachaduras procedurais) **continua no código**, no `else` do flag.
 
