@@ -6,9 +6,21 @@
  * Tamanhos são de quem assiste: arrastar a divisória muda telas x escritório; com mais
  * de uma tela, há uma divisória entre cada uma. Duplo clique volta ao padrão.
  *
+ * Embaixo das telas, um quadro por pessoa que está na conversa (setPeople).
+ *
  * Só cuida de layout. Quem pode ver cada tela é decidido fora (VoiceManager).
  */
 import { noFocus, officeRoot } from "./dock";
+
+/** Alguém na conversa, já na ordem em que aparece. */
+export type Person = {
+  id: string;
+  name: string;
+  charId: number;
+  speaking: boolean;
+  micOn: boolean;
+  hand: boolean;
+};
 
 type Card = {
   name: string;
@@ -26,6 +38,8 @@ type Axis = "x" | "y";
 const STYLE_ID = "stage-styles";
 const STACKED = "(max-width: 760px), (orientation: portrait)";
 const LS_RATIO: Record<Axis, string> = { x: "ev_stageRatioX", y: "ev_stageRatioY" };
+const LS_PEOPLE = "ev_stagePeople";
+const DEFAULT_PEOPLE = 116; // altura da fileira de pessoas, em px
 const DEFAULT_RATIO: Record<Axis, number> = { x: 0.66, y: 0.45 };
 
 function injectStyles(): void {
@@ -52,6 +66,19 @@ function injectStyles(): void {
   background:#2b2740;border:none;border-radius:7px;}
 .st-head button:hover{background:#3b3558;}
 .st-card video{display:block;flex:1 1 0;min-height:0;width:100%;object-fit:contain;background:#000;cursor:pointer;}
+/* o quadro é quadrado e segue a altura da fileira, que é o que se arrasta */
+.st-people{flex:0 0 clamp(64px,var(--people,116px),45%);display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;}
+.st-person{position:relative;flex:none;height:100%;aspect-ratio:1;background:#221f30;border-radius:10px;
+  overflow:hidden;border:2px solid transparent;}
+.st-person:first-child{margin-left:auto;}
+.st-person:last-child{margin-right:auto;}
+.st-person.speaking{border-color:#4ade80;}
+/* folha do personagem: 9x4 quadros; linha 2, coluna 0 = parado, de frente */
+.st-person .av{position:absolute;inset:-14% 0 14% 0;background-size:900% 400%;background-position:0 66.667%;
+  image-rendering:pixelated;}
+.st-person .nm{position:absolute;left:0;right:0;bottom:0;padding:3px 6px;font:12px system-ui,Segoe UI,sans-serif;
+  color:#fff;background:#000a;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.st-person .fl{position:absolute;top:4px;right:5px;font-size:13px;line-height:1;}
 body.st-dragging{cursor:var(--st-cursor);}
 body.st-dragging #stage video,body.st-dragging #game{pointer-events:none;}
 .st-chips{position:absolute;top:76px;left:50%;transform:translateX(-50%);z-index:9001;display:flex;
@@ -108,6 +135,8 @@ class ShareStage {
   private app?: HTMLElement;
   private stage!: HTMLElement;
   private chips!: HTMLDivElement;
+  private people!: HTMLDivElement;
+  private peopleEls = new Map<string, { el: HTMLDivElement; sig: string }>();
   private ratio: Record<Axis, number> = { ...DEFAULT_RATIO };
 
   private mount(): void {
@@ -119,6 +148,8 @@ class ShareStage {
     this.chips.className = "st-chips";
     officeRoot().appendChild(this.chips);
     for (const ax of ["x", "y"] as Axis[]) this.setRatio(ax, this.loadRatio(ax));
+
+    this.mountPeople();
 
     const div = document.getElementById("stage-div")!;
     div.classList.add("st-div");
@@ -136,6 +167,75 @@ class ShareStage {
       const ax = this.axis();
       this.setRatio(ax, DEFAULT_RATIO[ax]);
       this.saveRatio(ax);
+    });
+  }
+
+  /** Fileira de pessoas no pé do palco, com a própria divisória. */
+  private mountPeople(): void {
+    this.people = document.createElement("div");
+    this.people.className = "st-people";
+    const d = document.createElement("div");
+    d.className = "st-div st-row-div h";
+    d.dataset.people = "";
+    this.stage.append(d, this.people);
+
+    const setH = (px: number) => this.stage.style.setProperty("--people", `${Math.round(px)}px`);
+    const save = () => {
+      try {
+        localStorage.setItem(LS_PEOPLE, String(this.people.clientHeight));
+      } catch {
+        /* sem armazenamento: vale só nesta sessão */
+      }
+    };
+    try {
+      setH(Number(localStorage.getItem(LS_PEOPLE)) || DEFAULT_PEOPLE);
+    } catch {
+      setH(DEFAULT_PEOPLE);
+    }
+    onDrag(d, "row-resize", (_x, y) => setH(this.people.getBoundingClientRect().bottom - y), save);
+    d.addEventListener("dblclick", () => {
+      setH(DEFAULT_PEOPLE);
+      save();
+    });
+  }
+
+  /** O palco está aberto? (a cena só calcula as pessoas quando está) */
+  isOpen(): boolean {
+    return this.app?.classList.contains("split") ?? false;
+  }
+
+  /** Chamado por frame: cada quadro só é tocado quando algo dele muda. */
+  setPeople(list: Person[]): void {
+    const seen = new Set<string>();
+    for (const p of list) {
+      seen.add(p.id);
+      let e = this.peopleEls.get(p.id);
+      if (!e) {
+        const el = document.createElement("div");
+        el.className = "st-person";
+        for (const c of ["av", "nm", "fl"]) {
+          const x = document.createElement("div");
+          x.className = c;
+          el.appendChild(x);
+        }
+        this.people.appendChild(el);
+        e = { el, sig: "" };
+        this.peopleEls.set(p.id, e);
+      }
+      const sig = `${p.name}|${p.charId}|${p.speaking}|${p.micOn}|${p.hand}`;
+      if (sig === e.sig) continue;
+      e.sig = sig;
+      const [av, nm, fl] = e.el.children as unknown as HTMLElement[];
+      av.style.backgroundImage = `url("assets/chars/char${p.charId}.png")`;
+      nm.textContent = p.name;
+      fl.textContent = `${p.hand ? "✋" : ""}${p.micOn ? "" : "🔇"}`;
+      e.el.title = p.micOn ? p.name : `${p.name} (microfone desligado)`;
+      e.el.classList.toggle("speaking", p.speaking);
+    }
+    this.peopleEls.forEach((e, id) => {
+      if (seen.has(id)) return;
+      e.el.remove();
+      this.peopleEls.delete(id);
     });
   }
 
@@ -196,7 +296,7 @@ class ShareStage {
     );
     video.onclick = full;
     el.append(head, video);
-    this.stage.appendChild(el);
+    this.stage.insertBefore(el, this.stage.querySelector("[data-people]"));
     const chip = mk("", "Abrir a tela compartilhada", () => setMin(false));
     this.chips.appendChild(chip);
     const card: Card = { name, el, title, chip, hasAudio, visible: false, minimized: false, weight: 1 };
@@ -230,7 +330,7 @@ class ShareStage {
   }
 
   private layout(): void {
-    this.stage.querySelectorAll(".st-row-div").forEach((d) => d.remove());
+    this.stage.querySelectorAll(".st-row-div:not([data-people])").forEach((d) => d.remove());
     const open: Card[] = [];
     this.cards.forEach((c) => {
       const isOpen = c.visible && !c.minimized;

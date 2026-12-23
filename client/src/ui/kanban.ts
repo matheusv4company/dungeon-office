@@ -287,9 +287,13 @@ export class KanbanBoard {
     });
     tasks.onRemove(() => this.scheduleRender());
     for (const reg of [this.$(room.state).clientColors, this.$(room.state).memberColors]) {
-      reg.onAdd(() => this.scheduleRender());
+      const listChanged = () => {
+        this.scheduleRender();
+        this.refreshRegistry();
+      };
+      reg.onAdd(listChanged);
       reg.onChange?.(() => this.scheduleRender());
-      reg.onRemove(() => this.scheduleRender());
+      reg.onRemove(listChanged);
     }
   }
 
@@ -486,16 +490,25 @@ export class KanbanBoard {
     return field === "client" ? this.clientBase(name) : this.memberBase(name);
   }
 
+  /** Quem está nas listas (o servidor registra todo nome usado num card, menos os removidos). */
   private knownValues(field: "client" | "assignee"): string[] {
     const set = new Set<string>();
-    for (const t of this.allTasks()) if (t[field]) set.add(t[field]);
     const reg = field === "client" ? this.clientColors() : this.memberColors();
     reg.forEach((_v, k) => set.add(k));
     return [...set].sort((a, b) => a.localeCompare(b));
   }
 
+  /** Opções do filtro: as listas + nomes removidos que ainda aparecem em card à vista. */
+  private filterValues(field: "client" | "assignee"): string[] {
+    const set = new Set(this.knownValues(field));
+    for (const t of this.allTasks()) {
+      if (t[field] && (!t.archived || this.filter.showArchived)) set.add(t[field]);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+
   private syncFilterSelect(sel: HTMLSelectElement, field: "client" | "assignee", current: string) {
-    const vals = this.knownValues(field);
+    const vals = this.filterValues(field);
     sel.innerHTML = "";
     const all = document.createElement("option");
     all.value = "";
@@ -1352,7 +1365,86 @@ export class KanbanBoard {
     proof.focus();
   }
 
-  // ---------- gerenciar listas (clientes / membros): cor + renomear + adicionar ----------
+  // ---------- gerenciar listas (clientes / membros): cor + renomear + adicionar + remover ----------
+
+  /** A lista mudou no servidor: redesenha o modal de clientes/membros, se for ele que está aberto. */
+  private refreshRegistry() {
+    const m = this.modalBg.querySelector<HTMLElement>("[data-registry]");
+    if (!m) return;
+    const top = m.scrollTop;
+    this.openRegistry(m.dataset.registry as "client" | "member");
+    this.modalBg.querySelector("[data-registry]")!.scrollTop = top;
+  }
+
+  /** Confirma a remoção e pergunta o destino das tarefas abertas, se houver. */
+  private askRemove(kind: "client" | "member", name: string) {
+    const isClient = kind === "client";
+    const field = isClient ? "client" : "assignee";
+    const open = this.allTasks().filter((t) => t[field] === name && !t.archived && t.col !== "feito").length;
+
+    const bg = document.createElement("div");
+    bg.className = "kb-modal-bg open";
+    const m = document.createElement("div");
+    m.className = "kb-modal";
+    m.onclick = (e) => e.stopPropagation();
+    const h3 = document.createElement("h3");
+    h3.textContent = `Remover ${name}?`;
+    const p = document.createElement("div");
+    p.style.cssText = "font:14px/1.45 system-ui;color:#374151;margin-bottom:12px;";
+    p.textContent = isClient
+      ? "Sai da lista de clientes. Tarefas feitas e arquivadas continuam com o nome."
+      : "Sai da lista de membros. Tarefas feitas e arquivadas continuam com o nome. O login da pessoa no escritório continua funcionando.";
+    m.append(h3, p);
+
+    let sel: HTMLSelectElement | undefined;
+    if (open) {
+      const lb = document.createElement("label");
+      lb.style.cssText = "display:block;font:13px system-ui;color:#111;margin-bottom:4px;";
+      const one = open === 1;
+      lb.textContent = `${open} ${one ? "tarefa aberta" : "tarefas abertas"}: o que fazer?`;
+      sel = document.createElement("select");
+      sel.style.cssText = "width:100%;font:14px system-ui;padding:8px;border:1.5px solid #d1d5db;border-radius:7px;";
+      sel.append(
+        new Option(`Manter "${name}" ${one ? "na tarefa" : "nas tarefas"}`, "keep"),
+        new Option(isClient ? "Deixar sem cliente" : "Deixar sem responsável", "to:"),
+      );
+      for (const n of this.knownValues(field)) if (n !== name) sel.append(new Option(`Passar para ${n}`, `to:${n}`));
+      m.append(lb, sel);
+    }
+
+    const done = () => {
+      this.openPrompts.delete(done);
+      bg.remove();
+    };
+    this.openPrompts.add(done);
+    const actions = document.createElement("div");
+    actions.className = "kb-modal-actions";
+    const cancel = document.createElement("button");
+    cancel.className = "kb-btn close";
+    cancel.textContent = "Cancelar";
+    cancel.onclick = done;
+    const ok = document.createElement("button");
+    ok.className = "kb-btn";
+    ok.style.background = "#b91c1c";
+    ok.textContent = "Remover";
+    ok.onclick = () => {
+      const msg: { name: string; moveTo?: string } = { name };
+      if (sel && sel.value !== "keep") msg.moveTo = sel.value.slice(3);
+      this.room.send(isClient ? "client:remove" : "member:remove", msg);
+      done();
+    };
+    actions.append(cancel, ok);
+    m.append(actions);
+    // Esc fecha só esta confirmação, não o modal de baixo
+    bg.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") done();
+    });
+    bg.onclick = done;
+    bg.appendChild(m);
+    document.body.appendChild(bg);
+    cancel.focus();
+  }
 
   private openRegistry(kind: "client" | "member") {
     const isClient = kind === "client";
@@ -1364,6 +1456,7 @@ export class KanbanBoard {
     this.modalBg.innerHTML = "";
     const m = document.createElement("div");
     m.className = "kb-modal";
+    m.dataset.registry = kind;
     m.onclick = (e) => e.stopPropagation();
     const h3 = document.createElement("h3");
     h3.textContent = isClient ? "👥 Clientes — cor e nome" : "🧑‍🤝‍🧑 Membros do time — cor e nome";
@@ -1410,7 +1503,12 @@ export class KanbanBoard {
           this.openRegistry(kind);
         }
       };
-      row.append(color, nm, ren);
+      const rem = document.createElement("button");
+      rem.className = "ren";
+      rem.style.color = "#b91c1c";
+      rem.textContent = "remover";
+      rem.onclick = () => this.askRemove(kind, name);
+      row.append(color, nm, ren, rem);
       list.appendChild(row);
     }
     if (!list.childElementCount) {

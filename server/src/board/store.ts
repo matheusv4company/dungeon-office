@@ -41,7 +41,15 @@ export type TaskData = {
 };
 
 export type ClientColor = { name: string; color: string };
-export type BoardData = { tasks: TaskData[]; clients: ClientColor[]; members: ClientColor[] };
+export type BoardData = {
+  tasks: TaskData[];
+  clients: ClientColor[];
+  members: ClientColor[];
+  // nomes tirados das listas pelo gestor. Precisam ser lembrados: cards antigos podem
+  // continuar com o nome, e sem isto ele voltaria pra lista no proximo boot.
+  removedClients: string[];
+  removedMembers: string[];
+};
 
 // Em producao a CWD do servidor e /app (Dockerfile), entao /app/data — onde o
 // Coolify monta o volume persistente. Em dev cai em <cwd>/data. Override por env.
@@ -57,9 +65,11 @@ export async function loadBoard(): Promise<BoardData> {
       tasks: Array.isArray(data.tasks) ? data.tasks : [],
       clients: Array.isArray(data.clients) ? data.clients : [],
       members: Array.isArray(data.members) ? data.members : [],
+      removedClients: Array.isArray(data.removedClients) ? data.removedClients.map(String) : [],
+      removedMembers: Array.isArray(data.removedMembers) ? data.removedMembers.map(String) : [],
     };
   } catch {
-    return { tasks: [], clients: [], members: [] };
+    return { tasks: [], clients: [], members: [], removedClients: [], removedMembers: [] };
   }
 }
 

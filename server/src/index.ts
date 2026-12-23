@@ -87,7 +87,8 @@ app.get("/token", async (req, res) => {
 app.get("/members", async (_req, res) => {
   try {
     const board = await loadBoard();
-    const seen = new Set<string>();
+    // quem foi removido do time nao aparece como sugestao (o login dele continua valendo)
+    const seen = new Set<string>(board.removedMembers.map((n) => n.trim().toLowerCase()));
     const merged: string[] = [];
     for (const n of [...board.members.map((m) => m.name), ...listMemberNames()]) {
       const k = (n || "").trim().toLowerCase();

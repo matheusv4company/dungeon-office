@@ -280,6 +280,11 @@ export class VoiceManager {
     });
   }
 
+  /** O microfone deste participante está no ar? */
+  isMicOn(id: string): boolean {
+    return this.room?.remoteParticipants.get(id)?.isMicrophoneEnabled ?? false;
+  }
+
   speakingIds(): Set<string> {
     const ids = new Set<string>();
     if (this.room) {

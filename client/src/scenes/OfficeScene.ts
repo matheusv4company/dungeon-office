@@ -7,6 +7,7 @@ import { KanbanBoard } from "../ui/kanban";
 import { VaultPanel, type EntryPub } from "../ui/vault";
 import { AtasPanel, type AtaView } from "../ui/atas";
 import { Dock, noFocus, officeRoot } from "../ui/dock";
+import { shareStage, type Person } from "../ui/stage";
 import { loadMember } from "../auth/login";
 import { getFlags, getVaultEnabled } from "../net/config";
 import { COLLISION } from "../mapCollision";
@@ -721,6 +722,9 @@ export class OfficeScene extends Phaser.Scene {
     room.onMessage("task:deliverError", (m: { reason?: string }) => {
       if (this.room !== room) return;
       this.showToast("⚠️ Entrega não registrada: " + String(m?.reason ?? "erro desconhecido"), "#7a2a2a", 5200);
+    });
+    room.onMessage("board:error", (m: { reason?: string }) => {
+      if (this.room === room) this.showToast("⚠️ Não removido: " + String(m?.reason ?? "erro"), "#7a2a2a", 4500);
     });
     // F2 (V2): aviso sonoro de proximidade — o SERVIDOR decide quando alguém entrou/saiu
     // do alcance da voz (mesmos eventos que controlam as assinaturas de áudio da F1, então
@@ -3516,6 +3520,33 @@ export class OfficeScene extends Phaser.Scene {
           this.kanban.clearStreamDismiss(); // saiu de perto: pode reabrir no futuro
           if (this.kanban.isStreamOpened()) this.kanban.close(false);
         }
+      }
+
+      if (shareStage.isOpen()) {
+        // quadros da tela dividida: eu + quem está no meu alcance de conversa agora
+        const people: Person[] = [
+          {
+            id: this.sessionId,
+            name: `${this.myName} (você)`,
+            charId: this.charIndex,
+            speaking: !!speaking?.has(this.sessionId),
+            micOn: this.voice.micEnabled,
+            hand: this.handRaised,
+          },
+        ];
+        this.remotes.forEach((_r, sid) => {
+          const sp = state.players?.get(sid);
+          if (!sp || !this.canReach(sid, sp, self, myZone)) return;
+          people.push({
+            id: sid,
+            name: String(sp.name),
+            charId: Number(sp.charId) || 0,
+            speaking: !!speaking?.has(sid),
+            micOn: this.voice.isMicOn(sid),
+            hand: !!sp.handRaised,
+          });
+        });
+        shareStage.setPeople(people);
       }
 
       if (this.voice.connected) {

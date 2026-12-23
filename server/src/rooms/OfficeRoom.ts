@@ -69,6 +69,8 @@ function autoHex(name: string): string {
   return PALETTE[h % PALETTE.length];
 }
 
+type RemoveMsg = { name?: string; moveTo?: string };
+
 export class OfficeRoom extends Room<OfficeState> {
   maxClients = 50;
   private taskSeq = 0;
@@ -96,6 +98,8 @@ export class OfficeRoom extends Room<OfficeState> {
   private scribeSayAt = new Map<string, number>(); // rate limit do meeting:say por cliente
   private scribeRetrying = false; // single-flight do atas:retry
   private scribeRetryWaiters = new Set<Client>(); // quem pediu retry e espera a lista
+  private removedClients = new Set<string>(); // tirados das listas do gestor (persistido)
+  private removedMembers = new Set<string>();
   private disposed = false; // sala descartada: continuações async não podem mais mutar estado
   private scribeRecSig = ""; // última assinatura das zonas gravando (broadcast só na mudança)
 
@@ -152,9 +156,11 @@ export class OfficeRoom extends Room<OfficeState> {
     }
     // semeia os registros com clientes/membros que ja aparecem nos cards (pra ja
     // virem no dropdown, mesmo que nunca tenham recebido uma cor manual).
+    this.removedClients = new Set(board.removedClients);
+    this.removedMembers = new Set(board.removedMembers);
     this.state.tasks.forEach((t) => {
-      this.register(this.state.clientColors, t.client);
-      this.register(this.state.memberColors, t.assignee);
+      if (!this.removedClients.has(t.client)) this.register(this.state.clientColors, t.client);
+      if (!this.removedMembers.has(t.assignee)) this.register(this.state.memberColors, t.assignee);
     });
 
     // Cofre: carrega (decifra) as entradas do disco pra memoria. Fica FORA do schema.
@@ -297,6 +303,7 @@ export class OfficeRoom extends Room<OfficeState> {
         if (!t) return;
         if (typeof msg.title === "string") t.title = msg.title.slice(0, 200);
         if (typeof msg.desc === "string") t.desc = msg.desc.slice(0, 4000);
+        const before = { client: t.client, assignee: t.assignee };
         if (typeof msg.assignee === "string") t.assignee = msg.assignee.slice(0, 60);
         if (typeof msg.client === "string") t.client = msg.client.slice(0, 60);
         if (typeof msg.due === "string") {
@@ -309,8 +316,10 @@ export class OfficeRoom extends Room<OfficeState> {
         if (typeof msg.unit === "string" && UNITS.has(msg.unit)) t.unit = msg.unit;
         if (typeof msg.size === "string" && SIZES.has(msg.size)) t.size = msg.size;
         if (typeof msg.clientWeight === "number" && WEIGHTS.has(msg.clientWeight)) t.clientWeight = msg.clientWeight;
-        this.register(this.state.clientColors, t.client);
-        this.register(this.state.memberColors, t.assignee);
+        // so quando MUDOU: o modal sempre manda os dois campos, e editar o titulo de um card
+        // antigo nao pode devolver pra lista um cliente que foi removido
+        if (t.client !== before.client) this.register(this.state.clientColors, t.client);
+        if (t.assignee !== before.assignee) this.register(this.state.memberColors, t.assignee);
         if (COLS.has(String(msg?.col)) && msg.col !== t.col) {
           // trocou de coluna pelo modal: vai pro fim da coluna nova
           this.markColumn(t, String(msg.col)); // carimba ANTES de sobrescrever
@@ -485,8 +494,10 @@ export class OfficeRoom extends Room<OfficeState> {
       const name = String(msg?.name ?? "").trim().slice(0, 60);
       if (!name) return;
       const color = String(msg?.color ?? "").trim().slice(0, 9);
-      if (color) this.state.clientColors.set(name, color);
-      else this.state.clientColors.delete(name);
+      if (color) {
+        this.state.clientColors.set(name, color);
+        this.removedClients.delete(name);
+      } else this.state.clientColors.delete(name);
       this.persistBoard();
     });
 
@@ -502,6 +513,7 @@ export class OfficeRoom extends Room<OfficeState> {
       if (c !== undefined) {
         this.state.clientColors.delete(from);
         this.state.clientColors.set(to, c);
+        this.removedClients.delete(to);
       }
       this.persistBoard();
     });
@@ -511,8 +523,10 @@ export class OfficeRoom extends Room<OfficeState> {
       const name = String(msg?.name ?? "").trim().slice(0, 60);
       if (!name) return;
       const color = String(msg?.color ?? "").trim().slice(0, 9);
-      if (color) this.state.memberColors.set(name, color);
-      else this.state.memberColors.delete(name);
+      if (color) {
+        this.state.memberColors.set(name, color);
+        this.removedMembers.delete(name);
+      } else this.state.memberColors.delete(name);
       this.persistBoard();
     });
 
@@ -528,9 +542,13 @@ export class OfficeRoom extends Room<OfficeState> {
       if (c !== undefined) {
         this.state.memberColors.delete(from);
         this.state.memberColors.set(to, c);
+        this.removedMembers.delete(to);
       }
       this.persistBoard();
     });
+
+    this.onMessage("client:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "client", msg));
+    this.onMessage("member:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "assignee", msg));
 
     // "stream" do board: marca/desmarca — quem estiver perto ve/edita junto.
     this.onMessage("board:stream", (client, msg: { on?: boolean }) => {
@@ -1124,7 +1142,38 @@ export class OfficeRoom extends Room<OfficeState> {
 
   /** Garante que `name` esteja no registro de cores (cor automatica se ausente). */
   private register(map: MapSchema<string>, name: string) {
-    if (name && !map.has(name)) map.set(name, autoHex(name));
+    if (!name) return;
+    if (!map.has(name)) map.set(name, autoHex(name));
+    // voltou a ser usado num card: deixa de contar como removido
+    (map === this.state.clientColors ? this.removedClients : this.removedMembers).delete(name);
+  }
+
+  /**
+   * Tira um cliente/membro das listas do gestor. `moveTo` decide as tarefas ABERTAS dele:
+   * ausente = ficam como estao; "" = ficam sem; nome = passam pra ele. Feitas e arquivadas
+   * nunca mudam (historico e pontuacao). Nao mexe no login nem no progresso da pessoa.
+   */
+  private removeFromRegistry(client: Client, field: "client" | "assignee", msg: RemoveMsg) {
+    if (!this.state.players.get(client.sessionId)?.memberId) {
+      client.send("board:error", { reason: "só quem entrou com nome e PIN pode remover" });
+      return;
+    }
+    const map = field === "client" ? this.state.clientColors : this.state.memberColors;
+    const name = String(msg?.name ?? "");
+    if (!map.has(name)) return;
+    if (typeof msg.moveTo === "string") {
+      const to = msg.moveTo;
+      if (to === name || (to && !map.has(to))) {
+        client.send("board:error", { reason: `"${to}" não está mais na lista, escolha outro` });
+        return;
+      }
+      this.state.tasks.forEach((t) => {
+        if (t[field] === name && !t.archived && t.col !== "feito") t[field] = to;
+      });
+    }
+    map.delete(name);
+    (field === "client" ? this.removedClients : this.removedMembers).add(name);
+    this.persistBoard();
   }
 
   /** Congela o prazo (committedDue, ms = fim do dia da entrega) na 1a vez — anti "empurrar prazo". */
@@ -1369,7 +1418,13 @@ export class OfficeRoom extends Room<OfficeState> {
     this.state.clientColors.forEach((color, name) => clients.push({ name, color }));
     const members: ClientColor[] = [];
     this.state.memberColors.forEach((color, name) => members.push({ name, color }));
-    saveBoard({ tasks, clients, members });
+    saveBoard({
+      tasks,
+      clients,
+      members,
+      removedClients: [...this.removedClients],
+      removedMembers: [...this.removedMembers],
+    });
   }
 
   // ---------- cofre: helpers ----------
