@@ -11,6 +11,7 @@
  * Só cuida de layout. Quem pode ver cada tela é decidido fora (VoiceManager).
  */
 import { noFocus, officeRoot } from "./dock";
+import { DrawLayer } from "./draw";
 
 /** Alguém na conversa, já na ordem em que aparece. */
 export type Person = {
@@ -27,6 +28,7 @@ type Card = {
   el: HTMLDivElement;
   title: HTMLSpanElement;
   reopen: HTMLButtonElement; // só aparece na miniatura
+  layer: DrawLayer; // o vídeo com laser e caneta por cima
   hasAudio: boolean;
   visible: boolean;
   minimized: boolean;
@@ -65,7 +67,9 @@ function injectStyles(): void {
 .st-head button{flex:none;width:30px;height:28px;font-size:14px;line-height:1;cursor:pointer;color:#fff;
   background:#2b2740;border:none;border-radius:7px;}
 .st-head button:hover{background:#3b3558;}
-.st-card video{display:block;flex:1 1 0;min-height:0;width:100%;object-fit:contain;background:#000;cursor:pointer;}
+.st-card .dl-view{flex:1 1 0;min-height:0;}
+.st-card video{display:block;width:100%;height:100%;object-fit:contain;background:#000;cursor:pointer;}
+.st-card:fullscreen{border:none;border-radius:0;}
 /* o quadro é quadrado e segue a altura da fileira, que é o que se arrasta */
 .st-people{flex:0 0 clamp(64px,var(--people,116px),45%);display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;}
 .st-person{position:relative;flex:none;height:100%;aspect-ratio:1;background:#221f30;border-radius:10px;
@@ -80,7 +84,7 @@ function injectStyles(): void {
   color:#fff;background:#000a;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .st-person .fl{position:absolute;top:4px;right:5px;font-size:13px;line-height:1;}
 body.st-dragging{cursor:var(--st-cursor);}
-body.st-dragging #stage video,body.st-dragging #game{pointer-events:none;}
+body.st-dragging #stage video,body.st-dragging #stage canvas,body.st-dragging #game{pointer-events:none;}
 /* MINIMIZADA: vira miniatura ao vivo no canto do escritório, com o convite pra reabrir
    escrito nela. O card não muda de lugar no DOM (vídeo removido e reinserido pausa): só
    passa a position:fixed, e o topo vem do placeMinis(). */
@@ -88,7 +92,7 @@ body.st-dragging #stage video,body.st-dragging #game{pointer-events:none;}
 #app:not(.split) .st-people,#app:not(.split) [data-people]{display:none;}
 .st-card.mini{display:flex;position:fixed;right:12px;width:236px;z-index:9001;border-color:#2a7a3a;
   box-shadow:0 6px 24px #000b;cursor:pointer;}
-.st-card.mini video{flex:none;height:128px;}
+.st-card.mini .dl-view{flex:none;height:128px;}
 .st-card.mini .st-head button{display:none;}
 .st-reopen{display:none;border:none;cursor:pointer;color:#fff;background:#2a7a3a;padding:9px;
   font:600 13px system-ui,Segoe UI,sans-serif;}
@@ -289,22 +293,30 @@ class ShareStage {
       noFocus(b);
       return b;
     };
-    const full = () => void video.requestFullscreen?.()?.catch(() => {});
+    // tela cheia do CARD inteiro (não só do vídeo): laser, caneta e botões vão junto
+    const full = () => {
+      if (document.fullscreenElement === el) void document.exitFullscreen().catch(() => {});
+      else void el.requestFullscreen?.()?.catch(() => {});
+    };
+    const layer = new DrawLayer(id, video);
     const setMin = (min: boolean) => {
       card.minimized = min;
+      layer.setTool("");
+      if (min && document.fullscreenElement === el) full();
       this.layout();
     };
     head.append(
       title,
+      ...layer.buttons,
       mk("🗕", "Minimizar", () => setMin(true)),
-      mk("⛶", "Tela cheia", full),
+      mk("⛶", "Tela cheia (entrar ou sair)", full),
     );
     const reopen = mk("⤢ Abrir tela", "Voltar a tela pro lado do escritório", () => setMin(false));
     reopen.className = "st-reopen";
     video.onclick = () => (card.minimized ? setMin(false) : full());
-    el.append(head, video, reopen);
+    el.append(head, layer.el, reopen);
     this.stage.insertBefore(el, this.stage.querySelector("[data-people]"));
-    const card: Card = { name, el, title, reopen, hasAudio, visible: false, minimized: false, weight: 1 };
+    const card: Card = { name, el, title, reopen, layer, hasAudio, visible: false, minimized: false, weight: 1 };
     this.cards.set(id, card);
     this.setAudio(id, hasAudio);
   }
@@ -328,6 +340,7 @@ class ShareStage {
   remove(id: string): void {
     const c = this.cards.get(id);
     if (!c) return;
+    c.layer.destroy();
     c.el.remove();
     this.cards.delete(id);
     this.layout();

@@ -8,6 +8,8 @@ import { VaultPanel, type EntryPub, type VaultLogEntry } from "../ui/vault";
 import { AtasPanel, type AtaView } from "../ui/atas";
 import { Dock, noFocus, officeRoot } from "../ui/dock";
 import { shareStage, type Person } from "../ui/stage";
+import { drawHub, type DrawMsg } from "../ui/draw";
+import { autoHex } from "../ui/taskview";
 import { loadMember } from "../auth/login";
 import { getFlags, getVaultEnabled } from "../net/config";
 import { COLLISION } from "../mapCollision";
@@ -642,6 +644,14 @@ export class OfficeScene extends Phaser.Scene {
     this.setupAtas(room);
     this.setupDock();
     // F7 (V2): emoji flutuante em cima do autor (o servidor valida whitelist + rate limit)
+    // laser e caneta: a cor sai do nome, então é a mesma na tela de todo mundo
+    drawHub.me = room.sessionId;
+    drawHub.send = (m) => room.send("draw", m);
+    drawHub.whois = (id) => {
+      const name = String((room.state as any).players?.get(id)?.name ?? "");
+      return name ? { name, color: autoHex(name) } : undefined;
+    };
+    room.onMessage("draw", (m: DrawMsg & { by: string }) => drawHub.receive(m.by, m));
     room.onMessage("emote", (m: { sid?: string; e?: string }) => {
       if (this.room !== room) return;
       this.showEmote(String(m?.sid ?? ""), String(m?.e ?? ""));

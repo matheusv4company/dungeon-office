@@ -34,7 +34,7 @@ import {
 } from "../vault/store";
 import { logVault, readVaultLog } from "../vault/log";
 import { addBusinessDays, addDays, endOfDayBR, isBusinessDay, onTimeLimit, prevBusinessDay, todayBR } from "../util/dates";
-import { AudibilityEngine, zoneAt, CHIME_ENTER, CHIME_EXIT, type AudPoint } from "../voice/audibility";
+import { AudibilityEngine, inReach, zoneAt, CHIME_ENTER, CHIME_EXIT, type AudPoint } from "../voice/audibility";
 import { LkSubscriptions, type AudioSids } from "../voice/subscriptions";
 import { issueVoiceNonce, revokeVoiceNonce } from "../voice/nonces";
 import { MeetingScribe, type MeetingSession, type Utterance } from "../meetings/scribe";
@@ -83,6 +83,8 @@ const NOBODY = "(sem responsável)";
 const DAILY_MAX_MS = 3 * 3_600_000; // esqueceram aberta: encerra sozinha
 
 const MAX_BATCH = 60; // tarefas por envio
+const DRAW_KINDS = new Set(["laser", "pen", "end"]);
+const DRAW_PER_SECOND = 45; // o cliente manda até 20 pedaços por segundo
 const MAX_RECURRING = 200;
 
 type NewTask = {
@@ -119,6 +121,7 @@ export class OfficeRoom extends Room<OfficeState> {
   private voiceReadyAt = new Map<string, number>(); // throttle do voice:ready por sessão
   private voiceReadyPending = new Set<string>(); // voice:ready coalescido pro fim da janela
   private emoteAt = new Map<string, number>(); // F7: último emote por cliente (rate limit)
+  private drawRate = new Map<string, { since: number; n: number }>(); // laser/caneta por cliente
   // ---- F8: transcrição de reuniões ----
   private scribe = new MeetingScribe();
   private scribeSayAt = new Map<string, number>(); // rate limit do meeting:say por cliente
@@ -923,6 +926,27 @@ export class OfficeRoom extends Room<OfficeState> {
       if (now - (this.emoteAt.get(client.sessionId) ?? 0) < 750) return; // anti-spam
       this.emoteAt.set(client.sessionId, now);
       this.broadcast("emote", { sid: client.sessionId, e });
+    });
+
+    // ---------- laser e caneta na tela compartilhada ----------
+    // Só repassa (nada fica guardado): vai pra quem apresenta e pra quem está na conversa
+    // com quem apresenta, que é quem vê a tela.
+    this.onMessage("draw", (client, msg: { share?: string; k?: string; s?: number; pts?: unknown }) => {
+      const share = String(msg?.share ?? "");
+      const owner = this.state.players.get(share);
+      const me = this.state.players.get(client.sessionId);
+      if (!owner || !me || !DRAW_KINDS.has(String(msg?.k)) || !inReach(me, owner)) return;
+      const pts = Array.isArray(msg.pts) ? msg.pts.slice(0, 256) : [];
+      if (pts.length % 2 || pts.some((n) => !Number.isInteger(n) || n < 0 || n > 10_000)) return;
+      const now = Date.now();
+      let r = this.drawRate.get(client.sessionId);
+      if (!r || now - r.since > 1000) this.drawRate.set(client.sessionId, (r = { since: now, n: 0 }));
+      if (++r.n > DRAW_PER_SECOND) return;
+      const out = { by: client.sessionId, share, k: msg.k, s: Math.trunc(Number(msg.s)) || 0, pts };
+      for (const c of this.clients) {
+        const p = c === client ? undefined : this.state.players.get(c.sessionId);
+        if (p && inReach(p, owner)) c.send("draw", out);
+      }
     });
 
     // ---------- F1: motor de audibilidade (fix definitivo do vazamento de voz) ----------
@@ -1903,6 +1927,7 @@ export class OfficeRoom extends Room<OfficeState> {
     this.voiceReadyAt.delete(sid);
     revokeVoiceNonce(sid);
     this.emoteAt.delete(sid);
+    this.drawRate.delete(sid);
     this.scribeSayAt.delete(sid);
     console.log(`[OfficeRoom] saiu: ${sid}`);
   }

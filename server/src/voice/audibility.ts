@@ -73,6 +73,15 @@ export function zoneAt(x: number, y: number): number {
   return -1;
 }
 
+/** Estão na mesma conversa? Mesmo andar e mesma sala de reunião ou, fora delas, até `dist`. */
+export function inReach(a: { x: number; y: number }, b: { x: number; y: number }, dist = AUD_EXIT): boolean {
+  if (floorOfY(a.y) !== floorOfY(b.y)) return false;
+  const za = zoneAt(a.x, a.y);
+  const zb = zoneAt(b.x, b.y);
+  if (za >= 0 || zb >= 0) return za === zb; // zona fechada: só mesma zona
+  return Math.hypot(a.x - b.x, a.y - b.y) <= dist;
+}
+
 /** Chave canônica de um par (ordem independente). */
 export function pairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
@@ -94,12 +103,7 @@ export class AudibilityEngine {
 
   /** true se o par deve ENTRAR/FICAR audível dado o estado atual (histerese). */
   private pairAudible(a: AudPoint, b: AudPoint, wasAudible: boolean): boolean {
-    if (floorOfY(a.y) !== floorOfY(b.y)) return false;
-    const za = zoneAt(a.x, a.y);
-    const zb = zoneAt(b.x, b.y);
-    if (za >= 0 || zb >= 0) return za === zb; // zona fechada: só mesma zona
-    const d = Math.hypot(a.x - b.x, a.y - b.y);
-    return d <= (wasAudible ? this.exitDist : this.enterDist);
+    return inReach(a, b, wasAudible ? this.exitDist : this.enterDist);
   }
 
   /** Recomputa tudo. Devolve quais pares ENTRARAM e SAÍRAM da audibilidade. */

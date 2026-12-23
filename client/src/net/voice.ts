@@ -9,6 +9,7 @@ import type {
 import { SERVER_HTTP_URL } from "./room";
 import { getFlags } from "./config";
 import { onDrag, shareStage } from "../ui/stage";
+import { DrawLayer } from "../ui/draw";
 import { officeRoot } from "../ui/dock";
 
 export type Vec = { x: number; y: number };
@@ -32,7 +33,7 @@ export class VoiceManager {
   // F3: áudio do compartilhamento de tela — FORA do fade de proximidade (toca cheio
   // pra quem está vendo o share; a entrega da track já é gated pelo motor da F1).
   private shareAudioEls = new Map<string, HTMLMediaElement>();
-  private selfShare?: { card: HTMLDivElement; video: HTMLVideoElement };
+  private selfShare?: { card: HTMLDivElement; layer: DrawLayer };
   private micDeviceId: string | undefined = (() => {
     try {
       return localStorage.getItem(LS_MIC) || undefined;
@@ -305,8 +306,7 @@ export class VoiceManager {
     this.tracks.clear();
     for (const id of [...this.shareAudioEls.keys()]) this.dropShareAudio(id);
     for (const id of [...this.shares.keys()]) this.removeShare(id);
-    this.selfShare?.card.remove();
-    this.selfShare = undefined;
+    this.hideSelfShare();
     this.connected = false;
     this.micEnabled = false;
     this.sharing = false;
@@ -354,8 +354,10 @@ export class VoiceManager {
       "border:2px solid #2a7a3a;border-radius:9px;padding:5px;box-shadow:0 4px 16px #000b;";
     const header = document.createElement("div");
     header.style.cssText =
-      "font:10px monospace;color:#9fe6b0;margin-bottom:3px;text-align:center;";
-    header.textContent = "⤡ 🖥️ compartilhando";
+      "font:10px monospace;color:#9fe6b0;margin-bottom:3px;display:flex;align-items:center;gap:4px;";
+    const label = document.createElement("span");
+    label.textContent = "⤡ compartilhando";
+    label.style.flex = "1";
     header.title = "Arraste pra mudar o tamanho";
     header.style.cursor = "nwse-resize";
     header.style.touchAction = "none";
@@ -363,18 +365,25 @@ export class VoiceManager {
     video.muted = true;
     video.style.cssText =
       "display:block;width:180px;max-width:80cqw;border-radius:4px;background:#000;";
-    card.append(header, video);
+    // laser e caneta também pra quem apresenta, e é aqui que aparece o que os outros apontam
+    const layer = new DrawLayer(this.room!.localParticipant.identity, video);
+    for (const b of layer.buttons) {
+      b.style.cssText = "border:none;border-radius:5px;background:#2b2740;padding:2px 5px;font-size:11px;cursor:pointer;";
+    }
+    header.append(label, ...layer.buttons);
+    card.append(header, layer.el);
     // ancorada embaixo à direita: puxar pra esquerda aumenta
     onDrag(header, "nwse-resize", (x) => {
       const w = card.getBoundingClientRect().right - x;
       video.style.width = `${Math.max(120, Math.min(720, w))}px`;
     });
     officeRoot().appendChild(card);
-    this.selfShare = { card, video };
+    this.selfShare = { card, layer };
   }
 
   private hideSelfShare(): void {
     if (!this.selfShare) return;
+    this.selfShare.layer.destroy();
     this.selfShare.card.remove();
     this.selfShare = undefined;
   }
