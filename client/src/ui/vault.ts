@@ -1,4 +1,5 @@
 import { type Room } from "../net/room";
+import { amApprover } from "../net/config";
 
 /**
  * Central de Senhas (cofre) — overlay HTML compartilhado, movido por mensagens Colyseus.
@@ -22,6 +23,9 @@ export type EntryPub = {
   updatedAt: number;
   updatedBy: string;
 };
+
+/** Quem mexeu no cofre (espelha o registro do servidor: nunca traz senha). */
+export type VaultLogEntry = { ts: number; who: string; action: string; client: string; service: string };
 
 /** Payload de gravação (vault:save). Sem id = criar; com id = atualizar. */
 type VaultSavePayload = {
@@ -128,7 +132,7 @@ function injectStyles() {
 .vt-empty{color:#9aa2b1;font-size:13px;text-align:center;padding:40px 12px;}
 .vt-modal-bg{position:fixed;inset:0;z-index:10052;display:none;align-items:center;justify-content:center;background:#000a;}
 .vt-modal-bg.open{display:flex;}
-.vt-modal{background:#fff;border-radius:12px;padding:18px;width:min(460px,92vw);max-height:90vh;
+.vt-modal{font-family:system-ui,Segoe UI,sans-serif;background:#fff;border-radius:12px;padding:18px;width:min(460px,92vw);max-height:90vh;
   overflow:auto;box-shadow:0 10px 40px #000a;}
 .vt-modal h3{margin:0 0 12px;font-size:16px;}
 .vt-field{margin-bottom:11px;}
@@ -228,7 +232,13 @@ export class VaultPanel {
     close.textContent = "✕ Fechar";
     close.onclick = () => this.close(true);
 
-    top.append(h2, sp, add, imp, close);
+    const log = document.createElement("button");
+    log.className = "vt-btn ghost";
+    log.textContent = "🕘 Quem abriu";
+    log.hidden = !amApprover();
+    log.onclick = () => this.openLog();
+
+    top.append(h2, sp, log, add, imp, close);
     return top;
   }
 
@@ -800,6 +810,44 @@ export class VaultPanel {
   }
 
   // ---------- modal importar de .md ----------
+
+  /** Registro de quem abriu ou mexeu em cada senha (só o aprovador; o servidor confere). */
+  private openLog() {
+    this.modalBg.innerHTML = "";
+    const m = document.createElement("div");
+    m.className = "vt-modal";
+    m.dataset.log = "";
+    m.onclick = (e) => e.stopPropagation();
+    const h3 = document.createElement("h3");
+    h3.textContent = "🕘 Quem abriu as senhas";
+    const list = document.createElement("div");
+    list.style.cssText = "font:13px/1.5 system-ui;color:#374151;max-height:60vh;overflow:auto;";
+    list.textContent = "carregando…";
+    const actions = document.createElement("div");
+    actions.className = "vt-modal-actions";
+    const close = document.createElement("button");
+    close.className = "vt-btn close";
+    close.textContent = "Fechar";
+    close.onclick = () => this.closeModal();
+    actions.appendChild(close);
+    m.append(h3, list, actions);
+    this.modalBg.appendChild(m);
+    this.modalBg.classList.add("open");
+    this.room.send("vault:log", {});
+  }
+
+  onLog(log: VaultLogEntry[]) {
+    const list = this.modalBg.querySelector<HTMLElement>("[data-log] > div");
+    if (!list) return; // o modal já foi fechado
+    list.textContent = log.length ? "" : "Nada registrado ainda. O registro começou nesta versão.";
+    for (const e of log) {
+      const row = document.createElement("div");
+      row.style.cssText = "padding:5px 0;border-bottom:1px solid #eee;";
+      const item = [e.client, e.service].filter(Boolean).join(" · ") || "(sem nome)";
+      row.textContent = `${fmtWhen(e.ts)}  ${e.who} ${e.action} ${item}`;
+      list.appendChild(row);
+    }
+  }
 
   private openImport() {
     this.modalBg.innerHTML = "";

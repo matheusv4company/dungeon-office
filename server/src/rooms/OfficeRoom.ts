@@ -13,6 +13,12 @@ import {
   currentWeekKey,
   normId,
   verifyToken,
+  accessOf,
+  approverName,
+  isApprover,
+  listAccess,
+  setAccess,
+  type Access,
   type ProgressView,
 } from "../progress/store";
 import { getFlags } from "../gamification/flags";
@@ -25,6 +31,8 @@ import {
   type VaultEntry,
   type EntryPub,
 } from "../vault/store";
+import { logVault, readVaultLog } from "../vault/log";
+import { endOfDayBR, onTimeLimit } from "../util/dates";
 import { AudibilityEngine, zoneAt, CHIME_ENTER, CHIME_EXIT, type AudPoint } from "../voice/audibility";
 import { LkSubscriptions, type AudioSids } from "../voice/subscriptions";
 import { issueVoiceNonce, revokeVoiceNonce } from "../voice/nonces";
@@ -79,6 +87,7 @@ export class OfficeRoom extends Room<OfficeState> {
   // client.send pro solicitante. Carregado do disco (cifrado) no onCreate; persistido cifrado.
   private vaultEntries: VaultEntry[] = [];
   private vaultSeq = 0;
+  private loginOf = new Map<string, string>(); // sessão -> login que provou o PIN (mesmo sem aprovação)
   // ---- F1: motor de audibilidade (quem RECEBE áudio de quem — decidido AQUI) ----
   private aud = new AudibilityEngine();
   // F2: motor SEPARADO pros avisos sonoros, com raio curto (entra 2,5 tiles / sai 3) —
@@ -573,6 +582,7 @@ export class OfficeRoom extends Room<OfficeState> {
       const id = String(msg?.id ?? "");
       const e = this.vaultEntries.find((v) => v.id === id);
       if (!e) return;
+      logVault(this.vaultWho(client), "viu", e.client, e.service);
       client.send("vault:secret", { id: e.id, password: e.password });
     });
 
@@ -600,6 +610,7 @@ export class OfficeRoom extends Room<OfficeState> {
         e.notes = this.vaultStr(raw.notes, 2000, e.notes);
         e.updatedAt = now;
         e.updatedBy = mid;
+        logVault(this.vaultWho(client), "alterou", e.client, e.service);
       } else {
         // criar novo item
         const e: VaultEntry = {
@@ -615,6 +626,7 @@ export class OfficeRoom extends Room<OfficeState> {
           updatedBy: mid,
         };
         this.vaultEntries.push(e);
+        logVault(this.vaultWho(client), "criou", e.client, e.service);
       }
       saveVault(this.vaultEntries);
       this.sendVaultListToAll();
@@ -626,7 +638,8 @@ export class OfficeRoom extends Room<OfficeState> {
       const id = String(msg?.id ?? "");
       const i = this.vaultEntries.findIndex((v) => v.id === id);
       if (i < 0) return;
-      this.vaultEntries.splice(i, 1);
+      const [gone] = this.vaultEntries.splice(i, 1);
+      logVault(this.vaultWho(client), "apagou", gone.client, gone.service);
       saveVault(this.vaultEntries);
       this.sendVaultListToAll();
     });
@@ -642,10 +655,29 @@ export class OfficeRoom extends Room<OfficeState> {
         this.vaultEntries.push(e);
       }
       if (parsed.length > 0) {
+        logVault(this.vaultWho(client), "importou", `${parsed.length} itens`, "");
         saveVault(this.vaultEntries);
         this.sendVaultListToAll();
       }
       client.send("vault:imported", { count: parsed.length });
+    });
+
+    // Registro de quem abriu/mexeu em cada senha (só o aprovador vê).
+    this.onMessage("vault:log", (client) => {
+      if (this.approves(client)) client.send("vault:log", { log: readVaultLog() });
+    });
+
+    // ---------- liberação de membros (só o aprovador) ----------
+    this.onMessage("access:list", (client) => {
+      if (this.approves(client)) client.send("access:list", { list: listAccess() });
+    });
+    this.onMessage("access:set", (client, msg: { memberId?: string; access?: string }) => {
+      if (!this.approves(client)) return;
+      const id = String(msg?.memberId ?? "");
+      const access = String(msg?.access ?? "") as Access;
+      if (!["ok", "pending", "blocked"].includes(access) || !setAccess(id, access)) return;
+      this.applyAccess(id);
+      for (const c of this.clients) if (this.approves(c)) c.send("access:list", { list: listAccess() });
     });
 
     // ---------- F8 (V2): transcrição de reuniões (ata + tarefas automáticas) ----------
@@ -1179,7 +1211,7 @@ export class OfficeRoom extends Room<OfficeState> {
   /** Congela o prazo (committedDue, ms = fim do dia da entrega) na 1a vez — anti "empurrar prazo". */
   private freezeCommittedDue(t: Task) {
     if (t.committedDue !== 0 || !t.due) return;
-    const ms = Date.parse(t.due + "T23:59:59");
+    const ms = endOfDayBR(t.due);
     if (Number.isFinite(ms)) t.committedDue = ms;
   }
 
@@ -1238,15 +1270,11 @@ export class OfficeRoom extends Room<OfficeState> {
   private computePE(t: Task): number {
     const base = SIZE_PE[t.size] ?? SIZE_PE.M; // default M se o tamanho não foi setado
     const peso = (t.clientWeight || 100) / 100; // 70→0.7, 100→1.0, 150→1.5
-    // FatorPrazo: deliveredAt (servidor) vs a data de entrega ATUAL (`due`) + o tempo pausado em
-    // "Travado" (bloqueio externo não conta como atraso). Score e o chip do cliente usam a MESMA
-    // fonte (o due), então nunca divergem — se adiar a data, o -40% acompanha. Atrasou -> ×0.6.
-    let prazo = 0;
-    if (t.due) {
-      const ms = Date.parse(t.due + "T23:59:59");
-      if (Number.isFinite(ms)) prazo = ms + t.blockedMs;
-    }
-    const atrasou = prazo > 0 && t.deliveredAt > 0 && t.deliveredAt > prazo;
+    // FatorPrazo: quando FICOU PRONTA (entrou em "Feito"), não quando alguém clicou em "Entregar"
+    // — quem clica costuma ser quem conduz a daily, às vezes dias depois. Conta contra o `due`
+    // atual com folga até a daily do próximo dia útil (onTimeLimit) + o tempo parado em "Travado".
+    const pronta = t.completedAt || t.deliveredAt;
+    const atrasou = !!t.due && pronta > onTimeLimit(t.due) + t.blockedMs;
     return Math.round(base * peso * (atrasou ? 0.6 : 1.0) * 10) / 10;
   }
 
@@ -1444,6 +1472,57 @@ export class OfficeRoom extends Room<OfficeState> {
     return mid;
   }
 
+  /** Nome de quem está mexendo no cofre, pro registro (só chamar depois do vaultAuth). */
+  private vaultWho(client: Client): string {
+    const mid = this.state.players.get(client.sessionId)?.memberId ?? "";
+    return getMember(mid)?.displayName || mid;
+  }
+
+  // ---------- liberação de membros ----------
+
+  private approves(client: Client): boolean {
+    return isApprover(this.state.players.get(client.sessionId)?.memberId ?? "");
+  }
+
+  /** Avisa quem aprova que há gente esperando (na entrada dele e a cada pedido novo). */
+  private notifyApprovers(only?: Client): void {
+    const names = listAccess()
+      .filter((a) => a.access === "pending")
+      .map((a) => a.name);
+    if (!names.length) return;
+    for (const c of only ? [only] : this.clients) {
+      if (this.approves(c)) c.send("access:request", { count: names.length, names: names.slice(-3) });
+    }
+  }
+
+  /** Aplica AO VIVO a mudança de liberação às sessões abertas daquele login. */
+  private applyAccess(memberId: string): void {
+    const ok = accessOf(memberId) === "ok";
+    for (const c of this.clients) {
+      if (this.loginOf.get(c.sessionId) !== memberId) continue;
+      const p = this.state.players.get(c.sessionId);
+      if (!p || !!p.memberId === ok) continue;
+      p.memberId = ok ? memberId : "";
+      c.send(ok ? "access:granted" : "access:revoked", {});
+      if (!ok) c.send("vault:denied", {});
+      this.hydrateMember(c, p);
+    }
+  }
+
+  /** Nível, vida e HUD de progresso do membro (convidado = base 100/20). */
+  private hydrateMember(client: Client, p: Player): void {
+    const lvl = p.memberId ? getMember(p.memberId)?.level ?? 1 : 1;
+    const st = p.memberId ? this.statsFor(lvl) : { maxHp: 100, dmg: 20 };
+    p.level = lvl;
+    p.maxHp = st.maxHp;
+    p.dmg = st.dmg;
+    p.hp = st.maxHp; // entra com vida cheia (até o teto do nível)
+    if (getFlags().progression && p.memberId) {
+      const view = getProgressView(p.memberId);
+      if (view) client.send("progress:self", view);
+    }
+  }
+
   /** Corta uma string do payload no limite; se nao for string, devolve o fallback. */
   private vaultStr(v: unknown, max: number, fallback: string): string {
     return typeof v === "string" ? v.slice(0, max) : fallback;
@@ -1475,8 +1554,9 @@ export class OfficeRoom extends Room<OfficeState> {
    */
   onAuth(_client: Client, options: JoinOptions) {
     const token = String(options.authToken ?? "");
-    const memberId = token ? verifyToken(token) : null;
-    return { memberId: memberId ?? "" };
+    const login = (token ? verifyToken(token) : null) ?? "";
+    // `login` provou o PIN; só vira MEMBRO se estiver liberado (accessOf)
+    return { login, memberId: accessOf(login) === "ok" ? login : "" };
   }
 
   onJoin(client: Client, options: JoinOptions = {}) {
@@ -1488,21 +1568,15 @@ export class OfficeRoom extends Room<OfficeState> {
     p.dir = 0;
     p.moving = false;
     // identidade AUTENTICADA (do onAuth), não do options cru
-    const auth = client.auth as { memberId?: string } | undefined;
+    const auth = client.auth as { memberId?: string; login?: string } | undefined;
     p.memberId = String(auth?.memberId ?? "").slice(0, 40);
-    // F7: re-hidrata os stats do nível persistido. Convidado (sem memberId) = baseline 100/20 puro.
-    const lvl = p.memberId ? getMember(p.memberId)?.level ?? 1 : 1;
-    const st = p.memberId ? this.statsFor(lvl) : { maxHp: 100, dmg: 20 };
-    p.level = lvl;
-    p.maxHp = st.maxHp;
-    p.dmg = st.dmg;
-    p.hp = st.maxHp; // entra com vida cheia (até o teto do nível)
+    if (auth?.login) this.loginOf.set(client.sessionId, auth.login);
     this.state.players.set(client.sessionId, p);
-    // F6: re-hidrata o progresso persistido e manda pro HUD do próprio jogador (privado).
-    if (getFlags().progression && p.memberId) {
-      const view = getProgressView(p.memberId);
-      if (view) client.send("progress:self", view);
-    }
+    this.hydrateMember(client, p); // F6/F7: nível, stats e HUD persistidos
+    if (auth?.login && !p.memberId) {
+      client.send("access:pending", { approver: approverName() });
+      this.notifyApprovers();
+    } else if (this.approves(client)) this.notifyApprovers(client);
     console.log(`[OfficeRoom] entrou: ${p.name} (${client.sessionId}) — ${this.clients.length} online`);
   }
 
@@ -1510,6 +1584,7 @@ export class OfficeRoom extends Room<OfficeState> {
     const sid = client.sessionId;
     const name = this.state.players.get(sid)?.name ?? "";
     this.state.players.delete(sid);
+    this.loginOf.delete(sid);
     // F1/F2: limpa os DOIS motores; o som de saída vai só pra quem estava no raio
     // CURTO (mesmo raio do ding) e só se quem saiu tinha voz publicada
     this.aud.dropId(sid);

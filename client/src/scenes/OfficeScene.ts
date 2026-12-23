@@ -4,7 +4,7 @@ import { joinOffice, getStateCallbacks } from "../net/room";
 import type { Room } from "../net/room";
 import { VoiceManager } from "../net/voice";
 import { KanbanBoard } from "../ui/kanban";
-import { VaultPanel, type EntryPub } from "../ui/vault";
+import { VaultPanel, type EntryPub, type VaultLogEntry } from "../ui/vault";
 import { AtasPanel, type AtaView } from "../ui/atas";
 import { Dock, noFocus, officeRoot } from "../ui/dock";
 import { shareStage, type Person } from "../ui/stage";
@@ -750,6 +750,32 @@ export class OfficeScene extends Phaser.Scene {
     room.onMessage("vault:imported", (m: { count?: number }) => {
       if (this.room !== room) return;
       this.vault?.onImported(Number(m?.count ?? 0));
+    });
+    room.onMessage("vault:log", (m: { log?: VaultLogEntry[] }) => {
+      if (this.room === room) this.vault?.onLog(Array.isArray(m?.log) ? m.log : []);
+    });
+    // Liberação de membros: quem acabou de criar o PIN entra como convidado até ser aprovado.
+    room.onMessage("access:pending", (m: { approver?: string }) => {
+      if (this.room !== room) return;
+      const who = m?.approver ? `${m.approver} precisa` : "Alguém do time precisa";
+      this.showToast(`🔑 ${who} liberar o seu acesso. Por enquanto você está como convidado.`, "#7a6a2a", 9000);
+    });
+    room.onMessage("access:granted", () => {
+      if (this.room === room) this.showToast("✅ Seu acesso foi liberado!", "#2a7a3a", 5000);
+    });
+    room.onMessage("access:revoked", () => {
+      if (this.room === room) this.showToast("🔒 Seu acesso de membro foi retirado.", "#7a2a2a", 6000);
+    });
+    room.onMessage("access:request", (m: { count?: number; names?: string[] }) => {
+      if (this.room !== room) return;
+      const n = Number(m?.count ?? 0);
+      const names = (m?.names ?? []).join(", ");
+      this.kanban?.setPendingAccess(n);
+      this.showToast(
+        `🔑 ${n === 1 ? "1 pessoa espera" : `${n} pessoas esperam`} a sua aprovação (${names}${n > 3 ? "…" : ""}). Veja em Gestor › Acessos`,
+        "#4a3a5a",
+        8000,
+      );
     });
     room.onMessage("vault:denied", () => {
       if (this.room !== room) return;

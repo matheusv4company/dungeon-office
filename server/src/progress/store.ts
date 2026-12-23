@@ -20,7 +20,15 @@ export type MemberProgress = {
   createdAt: number;
   lastLoginAt: number;
   schemaVersion: number;
+  /**
+   * Liberação de membro. O 1º acesso só cria um PEDIDO ("pending"): enquanto ninguém aprova, a
+   * pessoa anda e conversa como convidada, sem cofre nem progresso. Sem isto, quem soubesse o
+   * endereço do site inventava um nome + PIN e abria as senhas dos clientes.
+   */
+  access?: Access;
 };
+
+export type Access = "ok" | "pending" | "blocked";
 
 /** PE acumulado pra um membro que ainda NÃO logou (sem conta com PIN). Absorvido no 1º login. */
 type PendingPE = { xp: number; delivered: number; weeks: Record<string, number>; lastDeliveryAt: number };
@@ -187,13 +195,95 @@ export function listMemberNames(): string[] {
     .filter(Boolean);
 }
 
-export type LoginResult =
-  | { ok: true; status: "created" | "ok"; member: PublicProgress }
-  | { ok: false; status: "invalid" | "wrong" };
+// ---- liberação de acesso ----
+
+const MAX_PENDING = 50; // teto de pedidos em aberto (nome inventado não pode encher o disco)
+
+function approverId(): string {
+  return normId(process.env.GAMIF_APPROVER || "");
+}
+
+export function accessOf(memberId: string): Access | undefined {
+  return load().members[memberId]?.access;
+}
+
+/** Pode aprovar pedidos e ver o registro do cofre? Sem GAMIF_APPROVER, qualquer membro liberado. */
+export function isApprover(memberId: string): boolean {
+  if (accessOf(memberId) !== "ok") return false;
+  const ap = approverId();
+  return !ap || memberId === ap;
+}
+
+/** Nome de exibição do aprovador (pra mensagem "fale com fulano"); "" se não há um definido. */
+export function approverName(): string {
+  const ap = approverId();
+  return ap ? load().members[ap]?.displayName || ap : "";
+}
+
+/** Acesso de quem está criando conta agora. */
+function firstAccess(memberId: string): Access {
+  if (process.env.OPEN_SIGNUP === "1" || memberId === approverId()) return "ok";
+  // servidor novo, sem ninguém liberado: o primeiro a entrar precisa poder aprovar os outros
+  return Object.values(load().members).some((m) => m.access === "ok") ? "pending" : "ok";
+}
 
 /**
- * Login por nome + PIN. 1o acesso DEFINE o PIN (status "created"); depois CONFERE.
- * PIN >= 4 digitos. Nunca devolve o hash.
+ * Contas criadas antes da liberação existir: fica liberado quem é do time (aprovador, está na
+ * lista ou já foi responsável no gestor, ou já entregou algo); o resto vira pedido.
+ */
+export function migrateAccess(teamNames: string[]): void {
+  const team = new Set(teamNames.map(normId).filter(Boolean));
+  let changed = 0;
+  for (const m of Object.values(load().members)) {
+    if (m.access) continue;
+    m.access = m.memberId === approverId() || team.has(m.memberId) || m.delivered > 0 ? "ok" : "pending";
+    changed++;
+  }
+  if (!changed) return;
+  writeNow();
+  const all = Object.values(load().members);
+  console.log(
+    `[acesso] ${changed} contas classificadas: ${all.filter((m) => m.access === "ok").length} liberadas, ` +
+      `${all.filter((m) => m.access === "pending").length} aguardando aprovação`,
+  );
+}
+
+export type AccessEntry = {
+  memberId: string;
+  name: string;
+  access: Access;
+  createdAt: number;
+  lastLoginAt: number;
+  delivered: number;
+};
+
+export function listAccess(): AccessEntry[] {
+  return Object.values(load().members).map((m) => ({
+    memberId: m.memberId,
+    name: m.displayName,
+    access: m.access ?? "pending",
+    createdAt: m.createdAt,
+    lastLoginAt: m.lastLoginAt,
+    delivered: m.delivered,
+  }));
+}
+
+/** Muda a liberação. false se a conta não existe ou é o próprio aprovador (não pode se trancar fora). */
+export function setAccess(memberId: string, access: Access): boolean {
+  const m = load().members[memberId];
+  if (!m || memberId === approverId()) return false;
+  m.access = access;
+  writeNow(); // na hora: bloquear alguém não pode se perder numa queda
+  return true;
+}
+
+export type LoginResult =
+  | { ok: true; status: "created" | "ok" | "pending"; member: PublicProgress }
+  | { ok: false; status: "invalid" | "wrong" | "blocked" | "full" };
+
+/**
+ * Login por nome + PIN. 1o acesso DEFINE o PIN; depois CONFERE. PIN >= 4 digitos. Nunca devolve
+ * o hash. "pending" = PIN aceito, mas ainda sem aprovacao: quem entra assim e convidado.
  */
 export function login(name: string, pin: string): LoginResult {
   const memberId = normId(name);
@@ -201,6 +291,10 @@ export function login(name: string, pin: string): LoginResult {
   const data = load();
   let m = data.members[memberId];
   if (!m) {
+    const access = firstAccess(memberId);
+    if (access === "pending" && Object.values(data.members).filter((x) => x.access === "pending").length >= MAX_PENDING) {
+      return { ok: false, status: "full" };
+    }
     m = {
       memberId,
       displayName: name.trim().slice(0, 16),
@@ -213,11 +307,12 @@ export function login(name: string, pin: string): LoginResult {
       createdAt: Date.now(),
       lastLoginAt: Date.now(),
       schemaVersion: SCHEMA_VERSION,
+      access,
     };
     data.members[memberId] = m;
     absorbPending(data, m); // herda o PE que chegou antes dele logar (anti-takeover #3)
     scheduleSave();
-    return { ok: true, status: "created", member: publicView(m) };
+    return { ok: true, status: access === "ok" ? "created" : "pending", member: publicView(m) };
   }
   // membro existe mas nunca setou PIN (ex.: registro sem progresso) -> define agora
   if (!m.pinHash) {
@@ -225,12 +320,13 @@ export function login(name: string, pin: string): LoginResult {
     m.lastLoginAt = Date.now();
     absorbPending(data, m); // herda PE pendente daquele nome, se houver
     scheduleSave();
-    return { ok: true, status: "created", member: publicView(m) };
+    return { ok: true, status: m.access === "ok" ? "created" : "pending", member: publicView(m) };
   }
   if (checkPin(m.pinHash, pin)) {
+    if (m.access === "blocked") return { ok: false, status: "blocked" };
     m.lastLoginAt = Date.now();
     scheduleSave();
-    return { ok: true, status: "ok", member: publicView(m) };
+    return { ok: true, status: m.access === "ok" ? "ok" : "pending", member: publicView(m) };
   }
   return { ok: false, status: "wrong" };
 }

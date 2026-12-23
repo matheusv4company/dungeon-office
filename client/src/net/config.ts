@@ -2,6 +2,7 @@
 // guardados em memoria. Cada feature do cliente consulta getFlags() antes de agir; com o
 // flag off, o comportamento volta ao anterior (sem residuo). Espelha o flags.ts do servidor.
 import { SERVER_HTTP_URL } from "./room";
+import { loadMember } from "../auth/login";
 
 export type GamifFlags = {
   login: boolean; // F1 — tela de login por membro + PIN
@@ -56,6 +57,15 @@ let vaultEnabled = false; // Central de Senhas operável no servidor (VAULT_KEY 
 /** memberId (nome de login normalizado) do aprovador de entregas sem comprovação. */
 export function getApprover(): string {
   return approver;
+}
+
+/**
+ * Sou eu quem aprova? (sem aprovador definido, qualquer membro logado). Só decide o que MOSTRAR:
+ * o servidor confere de novo em toda ação.
+ */
+export function amApprover(): boolean {
+  const me = loadMember()?.memberId ?? "";
+  return !!me && (!approver || me === approver);
 }
 
 /** true se o cofre (Central de Senhas) está operável no servidor (VAULT_KEY válida). */

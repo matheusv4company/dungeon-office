@@ -7,7 +7,8 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { AccessToken } from "livekit-server-sdk";
 import { OfficeRoom } from "./rooms/OfficeRoom";
 import { loadBoard } from "./board/store";
-import { login, normId, listMemberNames, issueToken, applyLevelGrants } from "./progress/store";
+import { login, normId, listMemberNames, issueToken, applyLevelGrants, migrateAccess } from "./progress/store";
+import { dailyBackup, listBackups } from "./backup";
 import { getFlags } from "./gamification/flags";
 import { vaultReady } from "./vault/store";
 import { resolveVoiceNonce } from "./voice/nonces";
@@ -29,6 +30,7 @@ const LK_SECRET = process.env.LIVEKIT_API_SECRET;
 const voiceReady = !!(LK_URL && LK_KEY && LK_SECRET);
 
 const app = express();
+app.set("trust proxy", 1); // atrás do Traefik: req.ip é o do visitante, não o do proxy
 app.use(express.json());
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
@@ -50,6 +52,7 @@ app.get("/health", (_req, res) => {
     ai: !!process.env.ANTHROPIC_API_KEY,
     aiReview: getFlags().aiReview,
     vault: vaultReady(), // booleano — VAULT_KEY presente e valida (nunca a chave)
+    backup: listBackups().at(-1) ?? null, // dia da última cópia diária
   });
 });
 
@@ -124,12 +127,34 @@ function pruneLoginGate(now: number) {
   }
 }
 
+// Trava por ENDEREÇO: a de cima é por nome, então dava pra tentar os PINs óbvios em todos os
+// nomes do time. Conta erros e contas novas por hora.
+const ipGate = new Map<string, { wrong: number; created: number; until: number }>();
+const IP_WINDOW_MS = 60 * 60_000;
+const IP_MAX_WRONG = 15;
+const IP_MAX_CREATED = 5;
+
+function ipRec(ip: string, now: number) {
+  let r = ipGate.get(ip);
+  if (!r || r.until <= now) {
+    if (ipGate.size > 1000) for (const [k, v] of ipGate) if (v.until <= now) ipGate.delete(k);
+    r = { wrong: 0, created: 0, until: now + IP_WINDOW_MS };
+    ipGate.set(ip, r);
+  }
+  return r;
+}
+
 // Login por nome + PIN (1o acesso define o PIN; depois confere). Nunca expoe o hash.
 app.post("/login", (req, res) => {
   const body = (req.body ?? {}) as { member?: unknown; pin?: unknown };
   const key = normId(String(body.member ?? ""));
   const now = Date.now();
   pruneLoginGate(now);
+  const byIp = ipRec(req.ip ?? "?", now);
+  if (byIp.wrong >= IP_MAX_WRONG || byIp.created >= IP_MAX_CREATED) {
+    res.status(429).json({ ok: false, status: "wait" });
+    return;
+  }
   const rec = loginGate.get(key);
   if (rec && rec.until > now) {
     // em cooldown: responde como "wrong" (sem revelar a trava) e nao gasta scrypt
@@ -139,11 +164,13 @@ app.post("/login", (req, res) => {
   const result = login(String(body.member ?? ""), String(body.pin ?? ""));
   if (result.ok) {
     loginGate.delete(key); // sucesso zera tudo
+    if (result.member.createdAt >= now) byIp.created++;
     // emite o token de sessão (atado ao memberId) — o cliente guarda e manda no join;
     // o onAuth da sala valida. É o que impede se passar por outro membro sem o PIN.
     res.json({ ...result, token: issueToken(result.member.memberId) });
     return;
   } else if (result.status === "wrong") {
+    byIp.wrong++;
     const prev = rec ?? { fails: 0, lockouts: 0, until: 0, ts: now };
     const fails = prev.fails + 1;
     if (fails >= LOGIN_MAX_FAILS) {
@@ -171,8 +198,15 @@ const gameServer = new Server({
 });
 gameServer.define("office", OfficeRoom);
 
-gameServer
-  .listen(port)
+async function start(): Promise<void> {
+  dailyBackup(); // ANTES de qualquer migração mexer nos arquivos
+  setInterval(dailyBackup, 60 * 60_000).unref();
+  const board = await loadBoard();
+  migrateAccess([...board.members.map((m) => m.name), ...board.tasks.map((t) => t.assignee)]);
+  await gameServer.listen(port);
+}
+
+start()
   .then(() =>
     console.log(
       `[server] Colyseus + HTTP em :${port} — voz: ${voiceReady ? "configurada ✓" : "OFF (sem chaves)"}`,

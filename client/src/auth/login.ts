@@ -61,7 +61,16 @@ export async function fetchMembers(): Promise<string[]> {
   }
 }
 
-export type LoginStatus = "created" | "ok" | "wrong" | "invalid" | "error";
+export type LoginStatus =
+  | "created"
+  | "ok"
+  | "pending" // PIN aceito, falta a aprovação: entra como convidado até lá
+  | "wrong"
+  | "invalid"
+  | "blocked"
+  | "full"
+  | "wait"
+  | "error";
 export type LoginResult = {
   ok: boolean;
   status: LoginStatus;
@@ -70,7 +79,8 @@ export type LoginResult = {
 
 /**
  * Tenta logar. 1o acesso DEFINE o PIN (status "created"); depois CONFERE ("ok").
- * "wrong" = PIN errado; "invalid" = entrada ruim; "error" = servidor fora.
+ * "wrong" = PIN errado; "invalid" = entrada ruim; "blocked" = acesso cortado; "wait" = tentativas
+ * demais; "full" = fila de pedidos cheia; "error" = servidor fora.
  */
 export async function login(member: string, pin: string): Promise<LoginResult> {
   try {

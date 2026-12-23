@@ -234,7 +234,7 @@ export class CharacterSelectScene extends Phaser.Scene {
       <button class="ev-go" type="button">Entrar</button>
       <div class="ev-msg"></div>
       <span class="ev-link ev-guest">ou entrar como convidado →</span>
-      <div class="ev-hint">1º acesso? Digite seu nome e crie um PIN. Da próxima, repita os dois pra entrar.</div>
+      <div class="ev-hint">1º acesso? Digite seu nome e crie um PIN. Você já entra, e vira membro quando for aprovado.</div>
     `;
     const member = div.querySelector<HTMLInputElement>(".ev-member");
     const pin = div.querySelector<HTMLInputElement>(".ev-pin");
@@ -318,6 +318,9 @@ export class CharacterSelectScene extends Phaser.Scene {
     }
     if (res.status === "wrong") this.setMsg("PIN incorreto — tenta de novo 🙂", "err");
     else if (res.status === "invalid") this.setMsg("Escolha um membro e um PIN de 4 a 8 dígitos.", "err");
+    else if (res.status === "blocked") this.setMsg("Esse acesso foi bloqueado. Fale com quem cuida do escritório.", "err");
+    else if (res.status === "wait") this.setMsg("Muitas tentativas. Espere uma hora e tente de novo.", "err");
+    else if (res.status === "full") this.setMsg("Há pedidos demais na fila. Entre como convidado.", "err");
     else this.setMsg("Servidor fora do ar. Tente entrar como convidado.", "err");
   }
 

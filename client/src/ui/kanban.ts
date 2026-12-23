@@ -1,5 +1,5 @@
 import { getStateCallbacks, type Room } from "../net/room";
-import { getFlags, getApprover } from "../net/config";
+import { getFlags, getApprover, amApprover } from "../net/config";
 import { loadMember } from "../auth/login";
 import { daysToDue } from "../util/overdue";
 
@@ -199,7 +199,7 @@ function injectStyles() {
 .kb-add:hover{background:#dfe1e6;}
 .kb-modal-bg{position:fixed;inset:0;z-index:10052;display:none;align-items:center;justify-content:center;background:#000a;}
 .kb-modal-bg.open{display:flex;}
-.kb-modal{background:#fff;border-radius:12px;padding:18px;width:min(460px,92vw);max-height:90vh;
+.kb-modal{font-family:system-ui,Segoe UI,sans-serif;background:#fff;border-radius:12px;padding:18px;width:min(460px,92vw);max-height:90vh;
   overflow:auto;box-shadow:0 10px 40px #000a;}
 .kb-modal h3{margin:0 0 12px;font-size:16px;}
 .kb-field{margin-bottom:11px;}
@@ -212,6 +212,8 @@ function injectStyles() {
 .kb-modal-actions .del.confirm{background:#b91c1c;color:#fff;}
 .kb-cli-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #eee;}
 .kb-cli-row .nm{flex:1;font-size:13px;}
+.kb-cli-row .nm small{display:block;color:#6b7280;font-size:11px;}
+.kb-sec{font-size:12px;font-weight:700;color:#4b5563;margin:14px 0 2px;}
 .kb-cli-row input[type=color]{width:34px;height:28px;border:1px solid #ccc;border-radius:6px;padding:0;background:none;cursor:pointer;}
 .kb-cli-row .ren{font-size:11px;background:#eef;border:none;border-radius:6px;padding:4px 8px;cursor:pointer;}
 .kb-chips{display:flex;flex-wrap:wrap;gap:6px;}
@@ -222,6 +224,16 @@ function injectStyles() {
 `;
   document.head.appendChild(s);
 }
+
+/** Login do escritório, como o aprovador vê. */
+type AccessEntry = {
+  memberId: string;
+  name: string;
+  access: "ok" | "pending" | "blocked";
+  createdAt: number;
+  lastLoginAt: number;
+  delivered: number;
+};
 
 type Filter = {
   text: string;
@@ -238,6 +250,7 @@ export class KanbanBoard {
   private overlay: HTMLDivElement;
   private boardEl: HTMLDivElement;
   private streamBtn!: HTMLButtonElement;
+  private accessBtn!: HTMLButtonElement; // só pra quem aprova
   private modalBg: HTMLDivElement;
   private deliverPaste?: (e: ClipboardEvent) => void; // F4: Ctrl+V de print no modal de entrega
   private opened = false;
@@ -278,6 +291,12 @@ export class KanbanBoard {
     document.body.appendChild(this.modalBg);
 
     document.addEventListener("keydown", this.onKeydown);
+
+    room.onMessage("access:list", (m: { list?: AccessEntry[] }) => {
+      const list = Array.isArray(m?.list) ? m.list : [];
+      this.setPendingAccess(list.filter((a) => a.access === "pending").length);
+      this.renderAccess(list);
+    });
 
     // sincronizacao ao vivo
     const tasks = this.$(room.state).tasks;
@@ -329,6 +348,11 @@ export class KanbanBoard {
     mem.className = "kb-btn ghost";
     mem.textContent = "🧑‍🤝‍🧑 Membros";
     mem.onclick = () => this.openRegistry("member");
+    this.accessBtn = document.createElement("button");
+    this.accessBtn.className = "kb-btn ghost";
+    this.accessBtn.hidden = !amApprover();
+    this.accessBtn.onclick = () => this.openAccess();
+    this.setPendingAccess(0);
     this.streamBtn = document.createElement("button");
     this.streamBtn.className = "kb-btn stream";
     this.streamBtn.textContent = "📡 Stream";
@@ -337,7 +361,7 @@ export class KanbanBoard {
     close.className = "kb-btn close";
     close.textContent = "✕ Fechar";
     close.onclick = () => this.close(true);
-    top.append(h2, seg, sp, cli, mem, this.streamBtn, close);
+    top.append(h2, seg, sp, cli, mem, this.accessBtn, this.streamBtn, close);
     return top;
   }
   private unitSeg!: HTMLDivElement;
@@ -1363,6 +1387,84 @@ export class KanbanBoard {
     this.modalBg.appendChild(m);
     this.modalBg.classList.add("open");
     proof.focus();
+  }
+
+  // ---------- acessos (quem é membro de verdade) ----------
+
+  /** Quantos pedidos de acesso esperam resposta (selo no botão). */
+  setPendingAccess(n: number) {
+    this.accessBtn.textContent = n ? `🔑 Acessos (${n})` : "🔑 Acessos";
+    this.accessBtn.style.background = n ? "#b9892a" : "";
+  }
+
+  private openAccess() {
+    this.modalBg.innerHTML = "";
+    const m = document.createElement("div");
+    m.className = "kb-modal";
+    m.onclick = (e) => e.stopPropagation();
+    const h3 = document.createElement("h3");
+    h3.textContent = "🔑 Acessos ao escritório";
+    const hint = document.createElement("div");
+    hint.style.cssText = "font-size:12px;color:#6b7280;";
+    hint.textContent =
+      "Só quem está liberado abre a Central de Senhas e ganha pontos. Os outros entram como convidados.";
+    const list = document.createElement("div");
+    list.dataset.access = "";
+    list.textContent = "carregando…";
+    const actions = document.createElement("div");
+    actions.className = "kb-modal-actions";
+    const close = document.createElement("button");
+    close.className = "kb-btn close";
+    close.textContent = "Fechar";
+    close.onclick = () => this.closeModal();
+    actions.appendChild(close);
+    m.append(h3, hint, list, actions);
+    this.modalBg.appendChild(m);
+    this.modalBg.classList.add("open");
+    this.room.send("access:list", {});
+  }
+
+  private renderAccess(all: AccessEntry[]) {
+    const box = this.modalBg.querySelector<HTMLElement>("[data-access]");
+    if (!box) return; // chegou com o modal fechado
+    box.innerHTML = "";
+    const me = loadMember()?.memberId ?? "";
+    const day = (ms: number) => (ms ? new Date(ms).toLocaleDateString("pt-BR") : "nunca");
+    const act = (e: AccessEntry, label: string, access: AccessEntry["access"], color: string) => {
+      const b = document.createElement("button");
+      b.className = "ren";
+      b.style.color = color;
+      b.textContent = label;
+      b.onclick = () => this.room.send("access:set", { memberId: e.memberId, access });
+      return b;
+    };
+    const GREEN = "#15803d";
+    const RED = "#b91c1c";
+    const groups: Array<[string, AccessEntry["access"], (e: AccessEntry) => HTMLElement[]]> = [
+      ["Aguardando aprovação", "pending", (e) => [act(e, "liberar", "ok", GREEN), act(e, "bloquear", "blocked", RED)]],
+      ["Liberados", "ok", (e) => (e.memberId === me ? [] : [act(e, "bloquear", "blocked", RED)])],
+      ["Bloqueados", "blocked", (e) => [act(e, "liberar", "ok", GREEN)]],
+    ];
+    for (const [label, access, buttons] of groups) {
+      const items = all.filter((e) => e.access === access).sort((a, b) => b.lastLoginAt - a.lastLoginAt);
+      if (!items.length) continue;
+      const sec = document.createElement("div");
+      sec.className = "kb-sec";
+      sec.textContent = `${label} (${items.length})`;
+      box.appendChild(sec);
+      for (const e of items) {
+        const row = document.createElement("div");
+        row.className = "kb-cli-row";
+        const nm = document.createElement("span");
+        nm.className = "nm";
+        nm.textContent = e.name;
+        const sub = document.createElement("small");
+        sub.textContent = `criado em ${day(e.createdAt)}, último PIN em ${day(e.lastLoginAt)}, ${e.delivered} entregas`;
+        nm.appendChild(sub);
+        row.append(nm, ...buttons(e));
+        box.appendChild(row);
+      }
+    }
   }
 
   // ---------- gerenciar listas (clientes / membros): cor + renomear + adicionar + remover ----------
