@@ -49,6 +49,7 @@ export type BoardData = {
   // continuar com o nome, e sem isto ele voltaria pra lista no proximo boot.
   removedClients: string[];
   removedMembers: string[];
+  lastDailyAt: number; // começo da última daily (0 = nunca houve)
 };
 
 // Em producao a CWD do servidor e /app (Dockerfile), entao /app/data — onde o
@@ -67,9 +68,10 @@ export async function loadBoard(): Promise<BoardData> {
       members: Array.isArray(data.members) ? data.members : [],
       removedClients: Array.isArray(data.removedClients) ? data.removedClients.map(String) : [],
       removedMembers: Array.isArray(data.removedMembers) ? data.removedMembers.map(String) : [],
+      lastDailyAt: Number(data.lastDailyAt) || 0,
     };
   } catch {
-    return { tasks: [], clients: [], members: [], removedClients: [], removedMembers: [] };
+    return { tasks: [], clients: [], members: [], removedClients: [], removedMembers: [], lastDailyAt: 0 };
   }
 }
 

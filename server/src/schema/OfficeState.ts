@@ -10,4 +10,11 @@ export class OfficeState extends Schema {
   @type({ map: "string" }) clientColors = new MapSchema<string>();
   /** cor (hex) por membro do time — mesma ideia do clientColors, p/ responsaveis */
   @type({ map: "string" }) memberColors = new MapSchema<string>();
+  // --- daily em andamento: todo mundo com o gestor aberto segue a MESMA pessoa ---
+  @type("number") dailyStart = 0; // ms do começo; 0 = não há daily
+  @type("string") dailyBy = ""; // quem começou
+  @type("string") dailyOrder = ""; // a roda, na ordem (nomes separados por \n); fixa do começo ao fim
+  @type("string") dailyWho = ""; // de quem é a vez
+  @type("number") dailyAt = 0; // desde quando é a vez dela
+  @type("number") dailySince = 0; // "feito desde": o começo da daily anterior
 }

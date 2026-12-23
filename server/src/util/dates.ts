@@ -34,6 +34,13 @@ export function addBusinessDays(ymd: string, n: number): string {
   return d;
 }
 
+/** Último dia útil antes desta data. */
+export function prevBusinessDay(ymd: string): string {
+  let d = addDays(ymd, -1);
+  while (!isBusinessDay(d)) d = addDays(d, -1);
+  return d;
+}
+
 export function endOfDayBR(ymd: string): number {
   return Date.parse(`${ymd}T23:59:59-03:00`);
 }

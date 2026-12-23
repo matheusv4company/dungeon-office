@@ -2,6 +2,8 @@ import { getStateCallbacks, type Room } from "../net/room";
 import { getFlags, getApprover, amApprover } from "../net/config";
 import { loadMember } from "../auth/login";
 import { daysToDue } from "../util/overdue";
+import { autoHex, contrast, fmtDate, overdueChip, type TaskView } from "./taskview";
+import { DailyView } from "./daily";
 
 /** Gestor de tarefas (kanban) — overlay HTML compartilhado, sincronizado via Colyseus. */
 
@@ -15,36 +17,6 @@ const COLUMNS: { key: ColKey; label: string; color: string }[] = [
   { key: "feito", label: "Feito", color: "#22c55e" },
 ];
 
-type TaskView = {
-  id: string;
-  title: string;
-  desc: string;
-  assignee: string;
-  client: string;
-  due: string;
-  col: string;
-  order: number;
-  archived: boolean;
-  unit: string; // "" | "ia" | "mkt"
-  // F2 — gate de entrega
-  delivered: boolean;
-  deliveredBy: string;
-  deliveryFormat: string; // "" | "drive" | "print" | "none"
-  proof: string;
-  deliverNote: string;
-  verified: boolean;
-  // F3 — nota da IA (pública só quando aprovada)
-  aiScore: number;
-  aiNote: string;
-  // F4 — atraso amigável
-  committedDue: number; // prazo congelado (ms); 0 = ainda não congelado, cai no due
-  blockReason: string; // motivo do "Travado" (pausa o relógio)
-  blockedMs: number; // tempo acumulado em "Travado" (estende o prazo)
-  // F6 — progressão (peso pra PE)
-  size: string; // "" | PP | P | M | G | GG
-  clientWeight: number; // 70 | 100 | 150
-};
-
 // empresas (categoria IA / Marketing) — rotulo + cor do selo no card
 const UNIT_META: Record<string, { label: string; color: string }> = {
   ia: { label: "IA", color: "#14b8a6" },
@@ -53,25 +25,6 @@ const UNIT_META: Record<string, { label: string; color: string }> = {
 // UNIT_OPTS / SIZE_OPTS / WEIGHT_OPTS removidos junto com os campos "Empresa",
 // "Tamanho" e "Peso do cliente" do editor (o time não usava). UNIT_META fica: ainda
 // pinta o selo IA/Marketing das tarefas ANTIGAS que já tinham empresa definida.
-
-// paleta fixa de cores p/ chips automaticos (consistente por nome)
-const PALETTE = [
-  "#ef4444", "#f97316", "#f59e0b", "#eab308", "#84cc16", "#22c55e", "#10b981",
-  "#14b8a6", "#06b6d4", "#3b82f6", "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
-  "#ec4899", "#f43f5e", "#0ea5e9", "#78716c",
-];
-function autoHex(name: string): string {
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return PALETTE[h % PALETTE.length];
-}
-function contrast(hex: string): string {
-  const c = hex.replace("#", "");
-  const r = parseInt(c.slice(0, 2), 16);
-  const g = parseInt(c.slice(2, 4), 16);
-  const b = parseInt(c.slice(4, 6), 16);
-  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62 ? "#1f2937" : "#ffffff";
-}
 
 /** Dias em atraso: hoje - entrega, so se passou e nao esta em "Feito". */
 function daysOverdue(due: string, col: string): number {
@@ -83,46 +36,6 @@ function daysOverdue(due: string, col: string): number {
   const diff = Math.floor((today.getTime() - d.getTime()) / 86400000);
   return diff > 0 ? diff : 0;
 }
-/** Monta o chip de prazo escalonado (ou null se não há nada a mostrar). Tom de SOCORRO, nunca culpa. */
-function overdueChip(t: TaskView): HTMLSpanElement | null {
-  const d = daysToDue(t.due, t.col, t.blockedMs);
-  if (d === null) return null; // feito/travado/sem prazo
-  let cls: string, text: string, tip: string;
-  if (d < 0) {
-    const late = -d;
-    if (late >= 6) {
-      cls = "od-rescue";
-      text = `🆘 ${late}d — resgate`;
-      tip = "missão de resgate: quem pode ajudar a fechar?";
-    } else {
-      cls = "od-late";
-      text = `🆘 ${late}d atrasada`;
-      tip = "precisa de ajuda pra destravar?";
-    }
-  } else if (d === 0) {
-    cls = "od-today";
-    text = "📅 vence hoje";
-    tip = "dá pra fechar hoje? 💪";
-  } else if (d <= 2) {
-    cls = "od-soon";
-    text = `⏳ vence em ${d}d`;
-    tip = "chegando — de olho 🙂";
-  } else {
-    return null; // mais de 2 dias: sem chip (não polui)
-  }
-  const sp = document.createElement("span");
-  sp.className = `kb-chip ${cls}`;
-  sp.textContent = text;
-  sp.title = tip;
-  return sp;
-}
-function fmtDate(due: string): string {
-  if (!due) return "";
-  const d = new Date(`${due}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return due;
-  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
-}
-
 const STYLE_ID = "kb-styles";
 function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;
@@ -251,6 +164,10 @@ export class KanbanBoard {
   private boardEl: HTMLDivElement;
   private streamBtn!: HTMLButtonElement;
   private accessBtn!: HTMLButtonElement; // só pra quem aprova
+  private dailyBtn!: HTMLButtonElement;
+  private toolbar!: HTMLDivElement;
+  private daily: DailyView;
+  private dailyMode = false; // mostrando a daily no lugar do quadro
   private modalBg: HTMLDivElement;
   private deliverPaste?: (e: ClipboardEvent) => void; // F4: Ctrl+V de print no modal de entrega
   private opened = false;
@@ -276,11 +193,22 @@ export class KanbanBoard {
 
     this.overlay = document.createElement("div");
     this.overlay.className = "kb-overlay";
-    this.overlay.append(this.buildTop(), this.buildToolbar());
+    this.toolbar = this.buildToolbar();
+    this.overlay.append(this.buildTop(), this.toolbar);
 
     this.boardEl = document.createElement("div");
     this.boardEl.className = "kb-board";
     this.overlay.appendChild(this.boardEl);
+    this.daily = new DailyView(room, {
+      tasks: () => this.allTasks(),
+      members: () => this.knownValues("assignee"),
+      clients: () => this.knownValues("client"),
+      color: (field, name) => this.baseFor(field, name),
+      ask: (message) => this.askText(message),
+      edit: (t) => this.openEditor(t, t.col),
+      exit: () => this.showDaily(false),
+    });
+    this.overlay.appendChild(this.daily.el);
     document.body.appendChild(this.overlay);
 
     this.modalBg = document.createElement("div");
@@ -291,12 +219,22 @@ export class KanbanBoard {
     document.body.appendChild(this.modalBg);
 
     document.addEventListener("keydown", this.onKeydown);
+    this.syncDailyBtn();
 
     room.onMessage("access:list", (m: { list?: AccessEntry[] }) => {
       const list = Array.isArray(m?.list) ? m.list : [];
       this.setPendingAccess(list.filter((a) => a.access === "pending").length);
       this.renderAccess(list);
     });
+
+    // daily: começou com o meu gestor aberto -> já entro nela; mudou a vez ou acabou -> redesenha
+    const st = this.$(room.state);
+    st.listen("dailyStart", (v: number) => {
+      this.syncDailyBtn();
+      if (v && this.opened) this.showDaily(true);
+      else this.scheduleRender();
+    });
+    for (const f of ["dailyWho", "dailyAt"]) st.listen(f, () => this.scheduleRender());
 
     // sincronizacao ao vivo
     const tasks = this.$(room.state).tasks;
@@ -338,6 +276,15 @@ export class KanbanBoard {
     }
     this.unitSeg = seg;
 
+    this.dailyBtn = document.createElement("button");
+    this.dailyBtn.className = "kb-btn";
+    this.dailyBtn.style.background = "#b9892a";
+    this.dailyBtn.onclick = () => {
+      if (this.dailyMode) this.showDaily(false);
+      else if (this.daily.running()) this.showDaily(true);
+      else this.daily.start();
+    };
+
     const sp = document.createElement("div");
     sp.className = "sp";
     const cli = document.createElement("button");
@@ -361,10 +308,27 @@ export class KanbanBoard {
     close.className = "kb-btn close";
     close.textContent = "✕ Fechar";
     close.onclick = () => this.close(true);
-    top.append(h2, seg, sp, cli, mem, this.accessBtn, this.streamBtn, close);
+    top.append(h2, seg, this.dailyBtn, sp, cli, mem, this.accessBtn, this.streamBtn, close);
     return top;
   }
   private unitSeg!: HTMLDivElement;
+
+  /** Alterna entre o quadro e a daily (só a MINHA tela; a daily segue rolando pros outros). */
+  showDaily(on: boolean) {
+    this.dailyMode = on;
+    this.toolbar.style.display = this.boardEl.style.display = on ? "none" : "";
+    this.daily.setVisible(on);
+    this.syncDailyBtn();
+    if (this.opened) this.render();
+  }
+
+  private syncDailyBtn() {
+    this.dailyBtn.textContent = this.dailyMode
+      ? "📋 Ver o quadro"
+      : this.daily?.running()
+        ? "☀️ Voltar pra daily"
+        : "☀️ Começar daily";
+  }
 
   private buildToolbar(): HTMLDivElement {
     const bar = document.createElement("div");
@@ -433,7 +397,7 @@ export class KanbanBoard {
     this.opened = true;
     this.overlay.classList.add("open");
     this.onOpenChange?.(true);
-    this.render();
+    this.showDaily(this.daily.running()); // já redesenha; com daily rolando, abre direto nela
   }
 
   close(userInitiated = false) {
@@ -441,6 +405,7 @@ export class KanbanBoard {
     this.opened = false;
     this.openedByStream = false;
     this.overlay.classList.remove("open");
+    this.daily.setVisible(false); // para o relógio; volta sozinha ao reabrir, se ainda estiver rolando
     this.closeModal();
     this.dismissPrompts();
     if (this.streaming) this.toggleStream();
@@ -487,6 +452,7 @@ export class KanbanBoard {
       out.push({
         id: t.id, title: t.title, desc: t.desc, assignee: t.assignee, client: t.client,
         due: t.due, col: t.col, order: t.order, archived: t.archived, unit: t.unit,
+        completedAt: Number(t.completedAt) || 0,
         delivered: !!t.delivered, deliveredBy: t.deliveredBy ?? "", deliveryFormat: t.deliveryFormat ?? "",
         proof: t.proof ?? "",
         deliverNote: t.deliverNote ?? "", verified: !!t.verified,
@@ -549,6 +515,10 @@ export class KanbanBoard {
   }
 
   private render() {
+    if (this.dailyMode) {
+      this.daily.render();
+      return;
+    }
     this.syncFilterSelect(this.cliSel, "client", this.filter.client);
     this.syncFilterSelect(this.asSel, "assignee", this.filter.assignee);
     this.unitSeg.querySelectorAll<HTMLButtonElement>(".kb-seg-btn").forEach((b) => {
@@ -1643,6 +1613,7 @@ export class KanbanBoard {
   }
 
   destroy() {
+    this.daily.setVisible(false);
     this.closeModal(); // remove também o listener de paste do F4 (destruição no reconnect)
     document.removeEventListener("keydown", this.onKeydown);
     window.removeEventListener("pointermove", this.onPointerMove);

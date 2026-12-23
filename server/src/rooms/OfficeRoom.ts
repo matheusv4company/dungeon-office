@@ -32,7 +32,7 @@ import {
   type EntryPub,
 } from "../vault/store";
 import { logVault, readVaultLog } from "../vault/log";
-import { endOfDayBR, onTimeLimit } from "../util/dates";
+import { addBusinessDays, endOfDayBR, onTimeLimit, prevBusinessDay, todayBR } from "../util/dates";
 import { AudibilityEngine, zoneAt, CHIME_ENTER, CHIME_EXIT, type AudPoint } from "../voice/audibility";
 import { LkSubscriptions, type AudioSids } from "../voice/subscriptions";
 import { issueVoiceNonce, revokeVoiceNonce } from "../voice/nonces";
@@ -77,6 +77,10 @@ function autoHex(name: string): string {
   return PALETTE[h % PALETTE.length];
 }
 
+/** Vaga da daily pras tarefas abertas sem responsável (espelha client/ui/daily.ts). */
+const NOBODY = "(sem responsável)";
+const DAILY_MAX_MS = 3 * 3_600_000; // esqueceram aberta: encerra sozinha
+
 type RemoveMsg = { name?: string; moveTo?: string };
 
 export class OfficeRoom extends Room<OfficeState> {
@@ -109,6 +113,8 @@ export class OfficeRoom extends Room<OfficeState> {
   private scribeRetryWaiters = new Set<Client>(); // quem pediu retry e espera a lista
   private removedClients = new Set<string>(); // tirados das listas do gestor (persistido)
   private removedMembers = new Set<string>();
+  private lastDailyAt = 0; // começo da última daily (persistido)
+  private lastDailySince = 0;
   private disposed = false; // sala descartada: continuações async não podem mais mutar estado
   private scribeRecSig = ""; // última assinatura das zonas gravando (broadcast só na mudança)
 
@@ -167,6 +173,7 @@ export class OfficeRoom extends Room<OfficeState> {
     // virem no dropdown, mesmo que nunca tenham recebido uma cor manual).
     this.removedClients = new Set(board.removedClients);
     this.removedMembers = new Set(board.removedMembers);
+    this.lastDailyAt = board.lastDailyAt;
     this.state.tasks.forEach((t) => {
       if (!this.removedClients.has(t.client)) this.register(this.state.clientColors, t.client);
       if (!this.removedMembers.has(t.assignee)) this.register(this.state.memberColors, t.assignee);
@@ -427,17 +434,8 @@ export class OfficeRoom extends Room<OfficeState> {
           image = { data, mediaType: mt as ProofImage["mediaType"] };
         }
         // format === "none": sem prova nem imagem (vai pra aprovacao manual do Matheus)
-        const p = this.state.players.get(client.sessionId);
         // Sem trava de identidade na entrega (time de confiança): qualquer um marca entregue.
-        t.delivered = true;
-        t.deliveredAt = Date.now(); // carimbo autoritativo do servidor
-        t.deliveredBy = (p?.memberId || p?.name || "").slice(0, 60);
-        t.deliveryFormat = format;
-        t.proof = proof;
-        t.deliverNote = String(msg?.note ?? "").trim().slice(0, 280);
-        t.verified = false; // aguarda verificacao (IA em drive/print, aprovacao do Matheus em none)
-        t.aiScore = -1;
-        t.aiNote = "";
+        this.markDelivered(client, t, format, proof, String(msg?.note ?? "").trim().slice(0, 280));
         this.persistBoard();
         // IA so pra drive/print. "none" NAO chama IA — fica aguardando a aprovacao do aprovador.
         if (format !== "none" && getFlags().aiReview) void this.runAiReview(t.id, client.sessionId, image);
@@ -451,19 +449,107 @@ export class OfficeRoom extends Room<OfficeState> {
       if (!getFlags().gate) return;
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t || !t.delivered) return; // so verifica o que foi entregue
-      const p = this.state.players.get(client.sessionId);
-      // Entrega "sem comprovacao" (none) SO pode ser aprovada pelo APROVADOR designado (Matheus),
-      // configurado via env GAMIF_APPROVER (nome de login normalizado). Sem approver -> qualquer um.
-      if (t.deliveryFormat === "none") {
-        const approver = normId(process.env.GAMIF_APPROVER || "");
-        if (approver && (p?.memberId || "") !== approver) return;
-      }
-      t.verified = true;
-      t.verifiedBy = (p?.memberId || p?.name || "").slice(0, 60);
-      t.verifiedAt = Date.now();
-      this.creditIfVerified(t); // F6: libera o escrow -> credita PE (idempotente)
+      if (!this.canSignOff(client, t)) return;
+      this.signOff(client, t);
       this.persistBoard();
     });
+
+    // Aprova de uma vez tudo que espera aprovação (daily).
+    this.onMessage("task:verifyAll", (client) => {
+      if (!getFlags().gate) return;
+      let n = 0;
+      this.state.tasks.forEach((t) => {
+        if (!t.delivered || t.verified || t.archived || !this.canSignOff(client, t)) return;
+        this.signOff(client, t);
+        n++;
+      });
+      if (n) this.persistBoard();
+    });
+
+    // Um clique na daily: "done" (feita + entregue sem comprovação; aprovada junto se quem clicou
+    // aprova), "tomorrow" (próximo dia útil), "today", "block" (com motivo) e "unblock".
+    this.onMessage("task:quick", (client, msg: { id?: string; action?: string; reason?: string }) => {
+      const t = this.state.tasks.get(String(msg?.id ?? ""));
+      if (!t || t.archived) return;
+      const go = (col: string) => {
+        if (t.col === col) return;
+        this.markColumn(t, col); // carimba ANTES de sobrescrever
+        t.order = this.nextOrder(col);
+        t.col = col;
+      };
+      const setDue = (due: string) => {
+        if (t.due !== due && t.col !== "backlog") t.dueChanges++;
+        t.due = due;
+        if (t.col === "backlog") go("afazer");
+      };
+      switch (msg?.action) {
+        case "done":
+          go("feito");
+          if (getFlags().gate && !t.delivered) {
+            this.markDelivered(client, t, "none", "", "");
+            if (this.canSignOff(client, t)) this.signOff(client, t);
+          }
+          break;
+        case "tomorrow":
+          setDue(addBusinessDays(todayBR(), 1));
+          break;
+        case "today":
+          setDue(todayBR());
+          break;
+        case "block":
+          go("travado");
+          t.blockReason = String(msg.reason ?? "").trim().slice(0, 120);
+          break;
+        case "unblock":
+          if (t.col === "travado") go("fazendo");
+          break;
+        default:
+          return;
+      }
+      this.persistBoard();
+    });
+
+    // ---------- daily ----------
+    this.onMessage("daily:start", (client, msg: { order?: unknown }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p?.memberId) {
+        client.send("board:error", { reason: "Só quem entrou com nome e PIN pode começar a daily." });
+        return;
+      }
+      if (this.state.dailyStart) return; // já tem uma rolando: quem clicou só passa a acompanhar
+      const asked = Array.isArray(msg?.order) ? msg.order.map(String) : [];
+      const order = [...new Set(asked)].filter((n) => n === NOBODY || this.state.memberColors.has(n));
+      if (!order.length) order.push(...this.state.memberColors.keys());
+      if (!order.length) return;
+      const now = Date.now();
+      const gap = now - this.lastDailyAt;
+      // recomeçou logo depois de encerrar: continua valendo o "desde" de antes
+      if (gap > 2 * 3_600_000 || !this.lastDailySince) {
+        this.lastDailySince =
+          gap < 5 * 86_400_000 ? this.lastDailyAt : Date.parse(`${prevBusinessDay(todayBR())}T00:00:00-03:00`);
+      }
+      this.state.dailySince = this.lastDailySince;
+      this.state.dailyBy = p.name;
+      this.state.dailyOrder = order.join("\n");
+      this.state.dailyWho = order[0];
+      this.state.dailyAt = now;
+      this.state.dailyStart = now; // por último: é o que liga a tela da daily nos clientes
+      this.broadcast("daily:started", { by: p.name }, { except: client });
+    });
+    this.onMessage("daily:go", (client, msg: { who?: string }) => {
+      const who = String(msg?.who ?? "");
+      if (!this.state.players.get(client.sessionId)?.memberId) return;
+      if (!this.state.dailyStart || who === this.state.dailyWho) return;
+      if (!this.state.dailyOrder.split("\n").includes(who)) return;
+      this.state.dailyWho = who;
+      this.state.dailyAt = Date.now();
+    });
+    this.onMessage("daily:end", (client) => {
+      if (this.state.players.get(client.sessionId)?.memberId) this.endDaily();
+    });
+    this.clock.setInterval(() => {
+      if (this.state.dailyStart && Date.now() - this.state.dailyStart > DAILY_MAX_MS) this.endDaily();
+    }, 60_000);
 
     // Devolver: reverte a entrega (correcao de engano ou retrabalho pedido).
     this.onMessage("task:undeliver", (_c, msg: { id?: string }) => {
@@ -1172,6 +1258,56 @@ export class OfficeRoom extends Room<OfficeState> {
     });
   }
 
+  /** Posição de fim de coluna. */
+  private nextOrder(col: string): number {
+    let max = -1;
+    this.state.tasks.forEach((x) => {
+      if (x.col === col && x.order > max) max = x.order;
+    });
+    return max + 1;
+  }
+
+  /** Carimba a entrega; fica aguardando verificação (IA em drive/print, aprovação em "none"). */
+  private markDelivered(client: Client, t: Task, format: string, proof: string, note: string) {
+    const p = this.state.players.get(client.sessionId);
+    t.delivered = true;
+    t.deliveredAt = Date.now(); // carimbo autoritativo do servidor
+    t.deliveredBy = (p?.memberId || p?.name || "").slice(0, 60);
+    t.deliveryFormat = format;
+    t.proof = proof;
+    t.deliverNote = note;
+    t.verified = false;
+    t.aiScore = -1;
+    t.aiNote = "";
+  }
+
+  /**
+   * Entrega "sem comprovação" só pode ser aprovada pelo aprovador (env GAMIF_APPROVER); sem
+   * aprovador definido, por qualquer um. Drive/print podem ser verificadas por qualquer um.
+   */
+  private canSignOff(client: Client, t: Task): boolean {
+    const approver = normId(process.env.GAMIF_APPROVER || "");
+    if (t.deliveryFormat !== "none" || !approver) return true;
+    return this.state.players.get(client.sessionId)?.memberId === approver;
+  }
+
+  private signOff(client: Client, t: Task) {
+    const p = this.state.players.get(client.sessionId);
+    t.verified = true;
+    t.verifiedBy = (p?.memberId || p?.name || "").slice(0, 60);
+    t.verifiedAt = Date.now();
+    this.creditIfVerified(t); // F6: libera o escrow -> credita PE (idempotente)
+  }
+
+  private endDaily() {
+    if (!this.state.dailyStart) return;
+    this.lastDailyAt = this.state.dailyStart;
+    this.state.dailyStart = 0;
+    this.state.dailyWho = "";
+    this.state.dailyAt = 0;
+    this.persistBoard();
+  }
+
   /** Garante que `name` esteja no registro de cores (cor automatica se ausente). */
   private register(map: MapSchema<string>, name: string) {
     if (!name) return;
@@ -1187,7 +1323,7 @@ export class OfficeRoom extends Room<OfficeState> {
    */
   private removeFromRegistry(client: Client, field: "client" | "assignee", msg: RemoveMsg) {
     if (!this.state.players.get(client.sessionId)?.memberId) {
-      client.send("board:error", { reason: "só quem entrou com nome e PIN pode remover" });
+      client.send("board:error", { reason: "Só quem entrou com nome e PIN pode remover." });
       return;
     }
     const map = field === "client" ? this.state.clientColors : this.state.memberColors;
@@ -1196,7 +1332,7 @@ export class OfficeRoom extends Room<OfficeState> {
     if (typeof msg.moveTo === "string") {
       const to = msg.moveTo;
       if (to === name || (to && !map.has(to))) {
-        client.send("board:error", { reason: `"${to}" não está mais na lista, escolha outro` });
+        client.send("board:error", { reason: `"${to}" não está mais na lista. Escolha outro.` });
         return;
       }
       this.state.tasks.forEach((t) => {
@@ -1452,6 +1588,7 @@ export class OfficeRoom extends Room<OfficeState> {
       members,
       removedClients: [...this.removedClients],
       removedMembers: [...this.removedMembers],
+      lastDailyAt: this.lastDailyAt,
     });
   }
 
@@ -1610,6 +1747,7 @@ export class OfficeRoom extends Room<OfficeState> {
   }
 
   async onDispose() {
+    this.endDaily(); // todos saíram sem encerrar: o "feito desde" de amanhã precisa contar daqui
     this.disposed = true; // continuações async em voo param de mutar estado/disco
     // F8: a sala Colyseus tem autoDispose — quando TODOS desconectam no fim da reunião,
     // o clock morre antes do grace de 60s e as sessões abertas sumiriam com o transcript.

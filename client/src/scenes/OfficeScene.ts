@@ -724,7 +724,7 @@ export class OfficeScene extends Phaser.Scene {
       this.showToast("⚠️ Entrega não registrada: " + String(m?.reason ?? "erro desconhecido"), "#7a2a2a", 5200);
     });
     room.onMessage("board:error", (m: { reason?: string }) => {
-      if (this.room === room) this.showToast("⚠️ Não removido: " + String(m?.reason ?? "erro"), "#7a2a2a", 4500);
+      if (this.room === room) this.showToast("⚠️ " + String(m?.reason ?? "Não deu certo."), "#7a2a2a", 4500);
     });
     // F2 (V2): aviso sonoro de proximidade — o SERVIDOR decide quando alguém entrou/saiu
     // do alcance da voz (mesmos eventos que controlam as assinaturas de áudio da F1, então
@@ -782,6 +782,11 @@ export class OfficeScene extends Phaser.Scene {
       this.vault?.onDenied();
     });
     // F5: alguém pediu reforço pro time (cooperação) — toast pra todos os outros.
+    room.onMessage("daily:started", (m: { by?: string }) => {
+      if (this.room !== room || this.kanban?.isOpen()) return; // aberto: o gestor já entra sozinho
+      this.playBeep();
+      this.invite(`☀️ ${String(m?.by ?? "Alguém")} começou a daily`, "Entrar", () => this.kanban?.open(false), 60_000);
+    });
     room.onMessage("help:called", (m: { name?: string }) => {
       if (this.room !== room) return;
       this.playBeep();
@@ -1602,6 +1607,11 @@ export class OfficeScene extends Phaser.Scene {
 
   private onCalled(m: { name: string; x: number; y: number }) {
     this.playBeep();
+    this.invite(`📣 ${m.name} está te chamando!`, "🏃 Ir até", () => this.teleportNear(m.x, m.y), 20_000);
+  }
+
+  /** Convite com ação ("Ir até", "Entrar na daily"). Um por vez: o novo substitui o anterior. */
+  private invite(text: string, okLabel: string, onOk: () => void, ms: number) {
     this.callToast?.remove();
     const box = document.createElement("div");
     box.style.cssText =
@@ -1609,12 +1619,12 @@ export class OfficeScene extends Phaser.Scene {
       "background:#15131d;border:2px solid #caa44a;border-radius:12px;padding:12px 16px;" +
       "font:14px monospace;color:#f0e6c8;box-shadow:0 8px 30px #000d;text-align:center;";
     const msg = document.createElement("div");
-    msg.textContent = `📣 ${m.name} está te chamando!`;
+    msg.textContent = text;
     msg.style.cssText = "margin-bottom:10px;";
     const actions = document.createElement("div");
     actions.style.cssText = "display:flex;gap:8px;justify-content:center;";
     const go = document.createElement("button");
-    go.textContent = "🏃 Ir até";
+    go.textContent = okLabel;
     go.style.cssText =
       "font:14px monospace;cursor:pointer;background:#2a7a3a;color:#fff;border:none;" +
       "border-radius:8px;padding:7px 14px;";
@@ -1628,7 +1638,7 @@ export class OfficeScene extends Phaser.Scene {
       if (this.callToast === box) this.callToast = undefined;
     };
     go.onclick = () => {
-      this.teleportNear(m.x, m.y);
+      onOk();
       close();
     };
     dismiss.onclick = close;
@@ -1636,7 +1646,7 @@ export class OfficeScene extends Phaser.Scene {
     box.append(msg, actions);
     document.body.appendChild(box);
     this.callToast = box;
-    this.time.delayedCall(20000, close);
+    this.time.delayedCall(ms, close);
   }
 
   private teleportNear(x: number, y: number) {
