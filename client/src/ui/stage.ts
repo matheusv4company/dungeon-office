@@ -26,7 +26,7 @@ type Card = {
   name: string;
   el: HTMLDivElement;
   title: HTMLSpanElement;
-  chip: HTMLButtonElement;
+  reopen: HTMLButtonElement; // só aparece na miniatura
   hasAudio: boolean;
   visible: boolean;
   minimized: boolean;
@@ -81,12 +81,19 @@ function injectStyles(): void {
 .st-person .fl{position:absolute;top:4px;right:5px;font-size:13px;line-height:1;}
 body.st-dragging{cursor:var(--st-cursor);}
 body.st-dragging #stage video,body.st-dragging #game{pointer-events:none;}
-.st-chips{position:absolute;top:76px;left:50%;transform:translateX(-50%);z-index:9001;display:flex;
-  flex-direction:column;align-items:center;gap:6px;max-width:calc(100% - 16px);}
-.st-chips button{display:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;
-  font:13px system-ui,Segoe UI,sans-serif;color:#fff;background:#2a7a3a;border:none;border-radius:999px;padding:7px 14px;
-  box-shadow:0 4px 16px #0008;}
-.st-chips button.open{display:block;}
+/* MINIMIZADA: vira miniatura ao vivo no canto do escritório, com o convite pra reabrir
+   escrito nela. O card não muda de lugar no DOM (vídeo removido e reinserido pausa): só
+   passa a position:fixed, e o topo vem do placeMinis(). */
+#app.mini:not(.split) #stage{display:contents;}
+#app:not(.split) .st-people,#app:not(.split) [data-people]{display:none;}
+.st-card.mini{display:flex;position:fixed;right:12px;width:236px;z-index:9001;border-color:#2a7a3a;
+  box-shadow:0 6px 24px #000b;cursor:pointer;}
+.st-card.mini video{flex:none;height:128px;}
+.st-card.mini .st-head button{display:none;}
+.st-reopen{display:none;border:none;cursor:pointer;color:#fff;background:#2a7a3a;padding:9px;
+  font:600 13px system-ui,Segoe UI,sans-serif;}
+.st-reopen:hover{background:#349a49;}
+.st-card.mini .st-reopen{display:block;}
 @media ${STACKED}{
   #app.split{flex-direction:column;}
   #app.split #stage{flex-basis:clamp(130px,calc(var(--stage-y,.45) * 100%),calc(100% - 260px));}
@@ -134,7 +141,6 @@ class ShareStage {
   private cards = new Map<string, Card>();
   private app?: HTMLElement;
   private stage!: HTMLElement;
-  private chips!: HTMLDivElement;
   private people!: HTMLDivElement;
   private peopleEls = new Map<string, { el: HTMLDivElement; sig: string }>();
   private ratio: Record<Axis, number> = { ...DEFAULT_RATIO };
@@ -144,9 +150,7 @@ class ShareStage {
     injectStyles();
     this.app = document.getElementById("app")!;
     this.stage = document.getElementById("stage")!;
-    this.chips = document.createElement("div");
-    this.chips.className = "st-chips";
-    officeRoot().appendChild(this.chips);
+    window.addEventListener("resize", () => this.placeMinis());
     for (const ax of ["x", "y"] as Axis[]) this.setRatio(ax, this.loadRatio(ax));
 
     this.mountPeople();
@@ -264,6 +268,7 @@ class ShareStage {
     // o mínimo de cada lado em px é garantido pelo clamp() do CSS
     this.ratio[ax] = Math.min(0.9, Math.max(0.1, v));
     this.app!.style.setProperty(`--stage-${ax}`, String(this.ratio[ax]));
+    this.placeMinis();
     this.onLayout?.();
   }
 
@@ -294,12 +299,12 @@ class ShareStage {
       mk("🗕", "Minimizar", () => setMin(true)),
       mk("⛶", "Tela cheia", full),
     );
-    video.onclick = full;
-    el.append(head, video);
+    const reopen = mk("⤢ Abrir tela", "Voltar a tela pro lado do escritório", () => setMin(false));
+    reopen.className = "st-reopen";
+    video.onclick = () => (card.minimized ? setMin(false) : full());
+    el.append(head, video, reopen);
     this.stage.insertBefore(el, this.stage.querySelector("[data-people]"));
-    const chip = mk("", "Abrir a tela compartilhada", () => setMin(false));
-    this.chips.appendChild(chip);
-    const card: Card = { name, el, title, chip, hasAudio, visible: false, minimized: false, weight: 1 };
+    const card: Card = { name, el, title, reopen, hasAudio, visible: false, minimized: false, weight: 1 };
     this.cards.set(id, card);
     this.setAudio(id, hasAudio);
   }
@@ -309,7 +314,7 @@ class ShareStage {
     if (!c) return;
     c.hasAudio = hasAudio;
     c.title.textContent = `🖥️ ${c.name} está compartilhando${hasAudio ? " 🔊" : ""}`;
-    c.chip.textContent = `🖥️ Ver a tela de ${c.name}${hasAudio ? " 🔊" : ""}`;
+    c.reopen.textContent = `⤢ Abrir tela de ${c.name}`;
   }
 
   /** Chamado por frame: só mexe no layout quando algo muda de fato. */
@@ -324,7 +329,6 @@ class ShareStage {
     const c = this.cards.get(id);
     if (!c) return;
     c.el.remove();
-    c.chip.remove();
     this.cards.delete(id);
     this.layout();
   }
@@ -332,11 +336,15 @@ class ShareStage {
   private layout(): void {
     this.stage.querySelectorAll(".st-row-div:not([data-people])").forEach((d) => d.remove());
     const open: Card[] = [];
+    let minis = false;
     this.cards.forEach((c) => {
       const isOpen = c.visible && !c.minimized;
       c.el.classList.toggle("open", isOpen);
-      c.chip.classList.toggle("open", c.visible && c.minimized);
+      const isMini = c.visible && c.minimized;
+      c.el.classList.toggle("mini", isMini);
+      minis ||= isMini;
       if (isOpen) open.push(c);
+      else c.el.style.flex = "";
     });
     // Divisórias entram ENTRE os cards; o card nunca sai do lugar, porque um <video>
     // removido e reinserido no DOM pausa.
@@ -345,7 +353,19 @@ class ShareStage {
       if (i > 0) this.stage.insertBefore(this.rowDivider(open[i - 1], c), c.el);
     });
     this.app!.classList.toggle("split", open.length > 0);
+    this.app!.classList.toggle("mini", minis);
+    this.placeMinis();
     this.onLayout?.();
+  }
+
+  /** Empilha as miniaturas no canto superior direito do ESCRITÓRIO, abaixo dos avisos. */
+  private placeMinis(): void {
+    let top = officeRoot().getBoundingClientRect().top + 84;
+    this.cards.forEach((c) => {
+      if (!c.el.classList.contains("mini")) return;
+      c.el.style.top = `${top}px`;
+      top += c.el.offsetHeight + 8;
+    });
   }
 
   private rowDivider(a: Card, b: Card): HTMLDivElement {
