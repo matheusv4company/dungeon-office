@@ -77,12 +77,12 @@ export class BootScene extends Phaser.Scene {
 
     // Re-skin: fundos PINTADOS dos 3 andares (Gemini/nano banana). Usados quando o flag
     // paintedMap está on (default). Cada um já vem no tamanho exato do andar.
-    this.load.image("painted_beach", "assets/painted/beach.png");
-    this.load.image("painted_office", "assets/painted/office.png");
-    this.load.image("painted_crypt", "assets/painted/crypt.png");
+    this.load.image("painted_beach", "assets/painted/beach.webp");
+    this.load.image("painted_office", "assets/painted/office.webp");
+    this.load.image("painted_crypt", "assets/painted/crypt.webp");
     // Copa das palmeiras da praia (só as folhas, fundo transparente): overlay ACIMA do
     // personagem, pra ele passar POR BAIXO das folhas (o tronco colide; a copa não).
-    this.load.image("painted_canopy", "assets/painted/canopy.png");
+    this.load.image("painted_canopy", "assets/painted/canopy.webp");
 
     // Personagens (LPC, CC-BY-SA) — sheets 9x4 de 64px (caminhada nas 4 direcoes)
     CHARACTERS.forEach((c) =>
@@ -101,7 +101,7 @@ export class BootScene extends Phaser.Scene {
     registerGam({ flags: getFlags, reloadConfig: loadConfig });
     // Tema de Natal: so AGORA da pra saber se esta ligado (os flags chegam por rede,
     // depois do preload), entao a arte natalina e baixada sob demanda. Fora da
-    // temporada ninguem paga os 3,6MB.
+    // temporada ninguem baixa isso.
     if (getFlags().xmas) await this.carregaNatal();
     console.log("[BootScene] assets carregados -> seleção", getFlags());
     this.scene.start("select");
@@ -113,10 +113,10 @@ export class BootScene extends Phaser.Scene {
    */
   private carregaNatal(): Promise<void> {
     return new Promise((resolve) => {
-      this.load.image("painted_beach_xmas", "assets/painted/beach_xmas.png");
-      this.load.image("painted_office_xmas", "assets/painted/office_xmas.png");
-      this.load.image("painted_crypt_xmas", "assets/painted/crypt_xmas.png");
-      this.load.image("painted_canopy_xmas", "assets/painted/canopy_xmas.png");
+      this.load.image("painted_beach_xmas", "assets/painted/beach_xmas.webp");
+      this.load.image("painted_office_xmas", "assets/painted/office_xmas.webp");
+      this.load.image("painted_crypt_xmas", "assets/painted/crypt_xmas.webp");
+      this.load.image("painted_canopy_xmas", "assets/painted/canopy_xmas.webp");
       for (const n of ["noel", "rena", "treno", "grinch", "arvore"]) {
         this.load.image("xmas_" + n, `assets/xmas/${n}.png`);
       }
