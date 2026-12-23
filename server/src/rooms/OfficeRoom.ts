@@ -4,6 +4,7 @@ import { OfficeState } from "../schema/OfficeState";
 import { Player } from "../schema/Player";
 import { Task } from "../schema/Task";
 import { loadBoard, saveBoard, flushBoardSync, type TaskData, type ClientColor } from "../board/store";
+import { pendingRun, validRepeat, type RecurringTask, type TaskTemplate } from "../board/recurring";
 import {
   flushProgressSync,
   awardPE,
@@ -32,7 +33,7 @@ import {
   type EntryPub,
 } from "../vault/store";
 import { logVault, readVaultLog } from "../vault/log";
-import { addBusinessDays, endOfDayBR, onTimeLimit, prevBusinessDay, todayBR } from "../util/dates";
+import { addBusinessDays, addDays, endOfDayBR, isBusinessDay, onTimeLimit, prevBusinessDay, todayBR } from "../util/dates";
 import { AudibilityEngine, zoneAt, CHIME_ENTER, CHIME_EXIT, type AudPoint } from "../voice/audibility";
 import { LkSubscriptions, type AudioSids } from "../voice/subscriptions";
 import { issueVoiceNonce, revokeVoiceNonce } from "../voice/nonces";
@@ -81,6 +82,18 @@ function autoHex(name: string): string {
 const NOBODY = "(sem responsável)";
 const DAILY_MAX_MS = 3 * 3_600_000; // esqueceram aberta: encerra sozinha
 
+const MAX_BATCH = 60; // tarefas por envio
+const MAX_RECURRING = 200;
+
+type NewTask = {
+  title?: string;
+  desc?: string;
+  assignee?: string;
+  client?: string;
+  due?: string;
+  col?: string;
+  repeat?: string;
+};
 type RemoveMsg = { name?: string; moveTo?: string };
 
 export class OfficeRoom extends Room<OfficeState> {
@@ -115,6 +128,8 @@ export class OfficeRoom extends Room<OfficeState> {
   private removedMembers = new Set<string>();
   private lastDailyAt = 0; // começo da última daily (persistido)
   private lastDailySince = 0;
+  private recurring: RecurringTask[] = []; // tarefas que se recriam sozinhas (persistido)
+  private templates: TaskTemplate[] = []; // modelos de conjuntos de tarefas (persistido)
   private disposed = false; // sala descartada: continuações async não podem mais mutar estado
   private scribeRecSig = ""; // última assinatura das zonas gravando (broadcast só na mudança)
 
@@ -161,6 +176,7 @@ export class OfficeRoom extends Room<OfficeState> {
       if (t.scoreAwarded > 0 && !t.awardedTo) t.awardedTo = normId(t.assignee);
       t.size = SIZES.has(String(d.size)) ? String(d.size) : "";
       t.clientWeight = WEIGHTS.has(Number(d.clientWeight)) ? Number(d.clientWeight) : 100;
+      t.recurId = String(d.recurId ?? "");
       this.state.tasks.set(t.id, t);
     }
     for (const c of board.clients) {
@@ -174,6 +190,8 @@ export class OfficeRoom extends Room<OfficeState> {
     this.removedClients = new Set(board.removedClients);
     this.removedMembers = new Set(board.removedMembers);
     this.lastDailyAt = board.lastDailyAt;
+    this.recurring = board.recurring.filter((r) => r?.id && validRepeat(String(r.repeat)));
+    this.templates = board.templates;
     this.state.tasks.forEach((t) => {
       if (!this.removedClients.has(t.client)) this.register(this.state.clientColors, t.client);
       if (!this.removedMembers.has(t.assignee)) this.register(this.state.memberColors, t.assignee);
@@ -258,7 +276,7 @@ export class OfficeRoom extends Room<OfficeState> {
     this.onMessage(
       "task:create",
       (
-        _c,
+        client,
         msg: {
           col?: string;
           title?: string;
@@ -269,30 +287,16 @@ export class OfficeRoom extends Room<OfficeState> {
           unit?: string;
           size?: string;
           clientWeight?: number;
+          repeat?: string;
         },
       ) => {
         const col = COLS.has(String(msg?.col)) ? String(msg.col) : "backlog";
-        const t = new Task();
-        t.id = `t${Date.now().toString(36)}${(this.taskSeq++).toString(36)}`;
-        t.title = (String(msg?.title ?? "").trim() || "Nova tarefa").slice(0, 200);
-        t.desc = String(msg?.desc ?? "").slice(0, 4000);
-        t.assignee = String(msg?.assignee ?? "").slice(0, 60);
-        t.client = String(msg?.client ?? "").slice(0, 60);
-        t.due = String(msg?.due ?? "").slice(0, 10);
-        t.createdAt = Date.now();
-        this.markColumn(t, col); // carimba caso ja nasca em "fazendo"/"feito"
-        t.col = col;
+        const { desc, assignee, client: who, due } = msg ?? {};
+        const t = this.addTask({ title: String(msg?.title ?? "").trim() || "Nova tarefa", desc, assignee, client: who, due, col });
         t.unit = UNITS.has(String(msg?.unit)) ? String(msg.unit) : "";
         t.size = SIZES.has(String(msg?.size)) ? String(msg.size) : "";
         t.clientWeight = WEIGHTS.has(Number(msg?.clientWeight)) ? Number(msg.clientWeight) : 100;
-        let maxOrder = -1; // posiciona no fim da coluna
-        this.state.tasks.forEach((x) => {
-          if (x.col === col && x.order > maxOrder) maxOrder = x.order;
-        });
-        t.order = maxOrder + 1;
-        this.state.tasks.set(t.id, t);
-        this.register(this.state.clientColors, t.client);
-        this.register(this.state.memberColors, t.assignee);
+        if (msg?.repeat) this.setRepeat(client, t, String(msg.repeat));
         this.persistBoard();
       },
     );
@@ -300,7 +304,7 @@ export class OfficeRoom extends Room<OfficeState> {
     this.onMessage(
       "task:update",
       (
-        _c,
+        client,
         msg: {
           id?: string;
           title?: string;
@@ -313,6 +317,7 @@ export class OfficeRoom extends Room<OfficeState> {
           unit?: string;
           size?: string;
           clientWeight?: number;
+          repeat?: string;
         },
       ) => {
         const t = this.state.tasks.get(String(msg?.id ?? ""));
@@ -346,6 +351,7 @@ export class OfficeRoom extends Room<OfficeState> {
           });
           t.order = maxOrder + 1;
         }
+        if (typeof msg.repeat === "string") this.setRepeat(client, t, msg.repeat);
         this.persistBoard();
       },
     );
@@ -509,6 +515,70 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
     });
 
+    // ---------- várias de uma vez, modelos e repetições ----------
+    this.onMessage("task:createMany", (client, msg: { items?: NewTask[] }) => {
+      const items = (Array.isArray(msg?.items) ? msg.items : []).slice(0, MAX_BATCH);
+      let made = 0;
+      for (const it of items) {
+        const title = String(it?.title ?? "").trim();
+        if (!title) continue;
+        const { desc, assignee, client: who, due } = it; // só estes: o resto vem do navegador
+        const t = this.addTask({ title, desc, assignee, client: who, due });
+        if (it.repeat) this.setRepeat(client, t, String(it.repeat));
+        made++;
+      }
+      if (made) this.persistBoard();
+    });
+    this.onMessage("plan:get", (client) => this.sendPlan(client));
+    this.onMessage("template:save", (client, msg: { id?: string; name?: string; text?: string }) => {
+      if (!this.canEditPlan(client)) return;
+      const name = String(msg?.name ?? "").trim().slice(0, 60);
+      const text = String(msg?.text ?? "").trim().slice(0, 4000);
+      if (!name || !text) return;
+      const old = this.templates.find((t) => t.id === msg.id);
+      if (old) Object.assign(old, { name, text });
+      else if (this.templates.length < 40) this.templates.push({ id: `m${Date.now().toString(36)}`, name, text });
+      this.persistBoard();
+      this.sendPlan();
+    });
+    this.onMessage("template:delete", (client, msg: { id?: string }) => {
+      if (!this.canEditPlan(client)) return;
+      this.templates = this.templates.filter((t) => t.id !== msg?.id);
+      this.persistBoard();
+      this.sendPlan();
+    });
+    this.onMessage(
+      "recurring:set",
+      (client, msg: { id?: string; assignee?: string; client?: string; repeat?: string; paused?: boolean }) => {
+        const r = this.recurring.find((x) => x.id === msg?.id);
+        if (!r || !this.canEditPlan(client)) return;
+        if (typeof msg.assignee === "string") r.assignee = msg.assignee.slice(0, 60);
+        if (typeof msg.client === "string") r.client = msg.client.slice(0, 60);
+        const revived = msg.paused === false && r.paused;
+        if (typeof msg.paused === "boolean") r.paused = msg.paused;
+        const changed = typeof msg.repeat === "string" && msg.repeat !== r.repeat && validRepeat(msg.repeat);
+        if (changed) r.repeat = String(msg.repeat);
+        // regra nova ou retomada vale de hoje em diante: não cobra o dia que já passou
+        const yesterday = addDays(todayBR(), -1);
+        if ((revived || changed) && r.lastRun < yesterday) r.lastRun = yesterday;
+        this.runRecurring();
+        this.persistBoard();
+        this.sendPlan();
+      },
+    );
+    this.onMessage("recurring:delete", (client, msg: { id?: string }) => {
+      if (!this.canEditPlan(client)) return;
+      this.recurring = this.recurring.filter((x) => x.id !== msg?.id);
+      this.persistBoard();
+      this.sendPlan();
+    });
+    if (this.runRecurring()) this.persistBoard();
+    this.clock.setInterval(() => {
+      if (!this.runRecurring()) return;
+      this.persistBoard();
+      this.sendPlan();
+    }, 5 * 60_000);
+
     // ---------- daily ----------
     this.onMessage("daily:start", (client, msg: { order?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
@@ -604,6 +674,7 @@ export class OfficeRoom extends Room<OfficeState> {
       this.state.tasks.forEach((t) => {
         if (t.client === from) t.client = to;
       });
+      this.renameInRules("client", from, to);
       const c = this.state.clientColors.get(from);
       if (c !== undefined) {
         this.state.clientColors.delete(from);
@@ -633,6 +704,7 @@ export class OfficeRoom extends Room<OfficeState> {
       this.state.tasks.forEach((t) => {
         if (t.assignee === from) t.assignee = to;
       });
+      this.renameInRules("assignee", from, to);
       const c = this.state.memberColors.get(from);
       if (c !== undefined) {
         this.state.memberColors.delete(from);
@@ -1299,6 +1371,90 @@ export class OfficeRoom extends Room<OfficeState> {
     this.creditIfVerified(t); // F6: libera o escrow -> credita PE (idempotente)
   }
 
+  /** Cria um card (padrão: fim de "A fazer") e registra cliente e responsável nas listas. */
+  private addTask(d: NewTask & { recurId?: string }): Task {
+    const t = new Task();
+    const col = d.col ?? "afazer";
+    t.id = `t${Date.now().toString(36)}${(this.taskSeq++).toString(36)}`;
+    t.title = String(d.title ?? "").slice(0, 200);
+    t.desc = String(d.desc ?? "").slice(0, 4000);
+    t.assignee = String(d.assignee ?? "").trim().slice(0, 60);
+    t.client = String(d.client ?? "").trim().slice(0, 60);
+    t.due = String(d.due ?? "").slice(0, 10);
+    t.recurId = d.recurId ?? "";
+    t.createdAt = Date.now();
+    t.order = this.nextOrder(col);
+    this.markColumn(t, col); // carimba caso ja nasca em "fazendo"/"feito"
+    t.col = col;
+    this.state.tasks.set(t.id, t);
+    this.register(this.state.clientColors, t.client);
+    this.register(this.state.memberColors, t.assignee);
+    return t;
+  }
+
+  /** Modelos e repetições valem pro time todo: convidado sem PIN não mexe. */
+  private canEditPlan(client: Client): boolean {
+    if (this.state.players.get(client.sessionId)?.memberId) return true;
+    client.send("board:error", { reason: "Só quem entrou com nome e PIN pode mexer em modelos e repetições." });
+    return false;
+  }
+
+  /** Liga, troca ou desliga ("") a repetição de um card. Este card vale como a vez atual. */
+  private setRepeat(client: Client, t: Task, repeat: string) {
+    const rule = this.recurring.find((r) => r.id === t.recurId);
+    if (repeat === (rule?.repeat ?? "") || (repeat && !validRepeat(repeat)) || !this.canEditPlan(client)) return;
+    const today = todayBR();
+    const lastRun = t.due > today ? t.due : today;
+    if (!repeat) {
+      this.recurring = this.recurring.filter((r) => r !== rule);
+      t.recurId = "";
+    } else if (rule) {
+      rule.repeat = repeat;
+      rule.lastRun = lastRun;
+    } else if (this.recurring.length < MAX_RECURRING) {
+      const { title, desc, assignee } = t;
+      t.recurId = `r${Date.now().toString(36)}${(this.taskSeq++).toString(36)}`;
+      this.recurring.push({ id: t.recurId, title, desc, assignee, client: t.client, repeat, lastRun, paused: false });
+    }
+    this.sendPlan();
+  }
+
+  private renameInRules(field: "client" | "assignee", from: string, to: string) {
+    const hit = this.recurring.filter((r) => r[field] === from);
+    for (const r of hit) r[field] = to;
+    if (hit.length) this.sendPlan();
+  }
+
+  /**
+   * Cria as tarefas das repetições que caíram e ainda não foram atendidas. Se a anterior da mesma
+   * regra segue aberta, não empilha outra. true = mudou algo (quem chama persiste).
+   */
+  private runRecurring(): boolean {
+    const today = todayBR();
+    let changed = false;
+    for (const r of this.recurring) {
+      const at = pendingRun(r, today);
+      if (!at) continue;
+      r.lastRun = at;
+      changed = true;
+      let open = false;
+      this.state.tasks.forEach((t) => {
+        if (t.recurId === r.id && !t.archived && t.col !== "feito") open = true;
+      });
+      if (open) continue;
+      const due = isBusinessDay(today) || at === today ? today : addBusinessDays(today, 1);
+      this.addTask({ title: r.title, desc: r.desc, assignee: r.assignee, client: r.client, due, recurId: r.id });
+    }
+    return changed;
+  }
+
+  /** Modelos e repetições pra quem pediu, ou pra todos quando algo muda. */
+  private sendPlan(only?: Client) {
+    const plan = { templates: this.templates, recurring: this.recurring };
+    if (only) only.send("plan", plan);
+    else this.broadcast("plan", plan);
+  }
+
   private endDaily() {
     if (!this.state.dailyStart) return;
     this.lastDailyAt = this.state.dailyStart;
@@ -1339,6 +1495,8 @@ export class OfficeRoom extends Room<OfficeState> {
         if (t[field] === name && !t.archived && t.col !== "feito") t[field] = to;
       });
     }
+    // repetição não pode continuar criando tarefa pra quem saiu da lista (e trazer o nome de volta)
+    this.renameInRules(field, name, typeof msg.moveTo === "string" ? msg.moveTo : "");
     map.delete(name);
     (field === "client" ? this.removedClients : this.removedMembers).add(name);
     this.persistBoard();
@@ -1576,6 +1734,7 @@ export class OfficeRoom extends Room<OfficeState> {
         awardedWeek: t.awardedWeek,
         size: t.size,
         clientWeight: t.clientWeight,
+        recurId: t.recurId,
       });
     });
     const clients: ClientColor[] = [];
@@ -1589,6 +1748,8 @@ export class OfficeRoom extends Room<OfficeState> {
       removedClients: [...this.removedClients],
       removedMembers: [...this.removedMembers],
       lastDailyAt: this.lastDailyAt,
+      recurring: this.recurring,
+      templates: this.templates,
     });
   }
 

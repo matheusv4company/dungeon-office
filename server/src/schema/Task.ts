@@ -42,4 +42,5 @@ export class Task extends Schema {
   // formato da entrega: "" | "drive" (link, IA confia) | "print" (imagem, IA VE) | "none" (sem
   // comprovacao -> aprovacao manual do Matheus). "" e tratado como "drive" (compat com entregas antigas)
   @type("string") deliveryFormat = "";
+  @type("string") recurId = ""; // nasceu de uma repetição (RecurringTask.id); "" = tarefa avulsa
 }

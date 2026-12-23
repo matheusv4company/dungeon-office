@@ -4,6 +4,8 @@ import { loadMember } from "../auth/login";
 import { daysToDue } from "../util/overdue";
 import { autoHex, contrast, fmtDate, overdueChip, type TaskView } from "./taskview";
 import { DailyView } from "./daily";
+import { BatchPanel, type Plan } from "./batch";
+import { describeRepeat, localToday, nextOccurrence, rebaseRepeat, repeatOptions } from "../util/quickadd";
 
 /** Gestor de tarefas (kanban) — overlay HTML compartilhado, sincronizado via Colyseus. */
 
@@ -168,6 +170,8 @@ export class KanbanBoard {
   private toolbar!: HTMLDivElement;
   private daily: DailyView;
   private dailyMode = false; // mostrando a daily no lugar do quadro
+  private batch: BatchPanel;
+  private plan: Plan = { templates: [], recurring: [] }; // modelos e repetições (o servidor manda)
   private modalBg: HTMLDivElement;
   private deliverPaste?: (e: ClipboardEvent) => void; // F4: Ctrl+V de print no modal de entrega
   private opened = false;
@@ -227,6 +231,25 @@ export class KanbanBoard {
       this.renderAccess(list);
     });
 
+    this.batch = new BatchPanel(room, {
+      plan: () => this.plan,
+      members: () => this.knownValues("assignee"),
+      clients: () => this.knownValues("client"),
+      ask: (message, initial) => this.askText(message, initial),
+      register: (field, name) => this.registerName(field, name),
+      modal: (content) => {
+        this.modalBg.replaceChildren(content);
+        this.modalBg.classList.add("open");
+      },
+      close: () => this.closeModal(),
+    });
+    room.onMessage("plan", (p: Plan) => {
+      this.plan = p;
+      this.scheduleRender();
+      this.batch.refresh();
+    });
+    room.send("plan:get", {});
+
     // daily: começou com o meu gestor aberto -> já entro nela; mudou a vez ou acabou -> redesenha
     const st = this.$(room.state);
     st.listen("dailyStart", (v: number) => {
@@ -247,6 +270,7 @@ export class KanbanBoard {
       const listChanged = () => {
         this.scheduleRender();
         this.refreshRegistry();
+        this.batch.refresh();
       };
       reg.onAdd(listChanged);
       reg.onChange?.(() => this.scheduleRender());
@@ -368,7 +392,13 @@ export class KanbanBoard {
       this.render();
     };
     arch.append(archCb, document.createTextNode("ver arquivados"));
-    bar.append(search, cliSel, asSel, late, arch);
+    const many = document.createElement("button");
+    many.className = "kb-btn stream";
+    many.style.marginLeft = "auto";
+    many.textContent = "➕ Várias tarefas";
+    many.title = "Criar em lote, usar modelos e ver as que se repetem";
+    many.onclick = () => this.batch.open();
+    bar.append(search, cliSel, asSel, late, arch, many);
     this.cliSel = cliSel;
     this.asSel = asSel;
     return bar;
@@ -452,7 +482,7 @@ export class KanbanBoard {
       out.push({
         id: t.id, title: t.title, desc: t.desc, assignee: t.assignee, client: t.client,
         due: t.due, col: t.col, order: t.order, archived: t.archived, unit: t.unit,
-        completedAt: Number(t.completedAt) || 0,
+        completedAt: Number(t.completedAt) || 0, recurId: t.recurId ?? "",
         delivered: !!t.delivered, deliveredBy: t.deliveredBy ?? "", deliveryFormat: t.deliveryFormat ?? "",
         proof: t.proof ?? "",
         deliverNote: t.deliverNote ?? "", verified: !!t.verified,
@@ -635,6 +665,13 @@ export class KanbanBoard {
       const dt = document.createElement("span");
       dt.textContent = fmtDate(t.due);
       meta.appendChild(dt);
+    }
+    const rule = t.recurId && this.plan.recurring.find((r) => r.id === t.recurId);
+    if (rule) {
+      const rp = document.createElement("span");
+      rp.textContent = "🔁";
+      rp.title = `Repete ${describeRepeat(rule.repeat)}`;
+      meta.appendChild(rp);
     }
     if (getFlags().overdue) {
       // F4: chip escalonado com TOM DE SOCORRO (usa o due atual; pausa em travado/feito)
@@ -1014,10 +1051,7 @@ export class KanbanBoard {
       add.onclick = async () => {
         const name = (await this.askText(`Nome do novo ${isClient ? "cliente" : "membro"}:`, ""))?.trim();
         if (!name) return;
-        // registra só se for novo — não sobrescreve a cor escolhida de um existente
-        if (!this.knownValues(field).includes(name)) {
-          this.room.send(isClient ? "client:setColor" : "member:setColor", { name, color: autoHex(name) });
-        }
+        this.registerName(field, name);
         val = name;
         collapsed = startCollapsed;
         rebuild();
@@ -1031,6 +1065,12 @@ export class KanbanBoard {
         return val;
       },
     };
+  }
+
+  /** Põe um nome novo na lista. Já existe: não mexe (a cor escolhida fica). */
+  private registerName(field: "client" | "assignee", name: string) {
+    if (this.knownValues(field).includes(name)) return;
+    this.room.send(field === "client" ? "client:setColor" : "member:setColor", { name, color: autoHex(name) });
   }
 
   private openEditor(task: TaskView | null, col: string) {
@@ -1070,6 +1110,19 @@ export class KanbanBoard {
     due.type = "date";
     due.value = task?.due ?? "";
     mk("Data de entrega", due);
+    const rule = this.plan.recurring.find((r) => r.id === task?.recurId)?.repeat ?? "";
+    const repeat = document.createElement("select");
+    const fillRepeat = (value: string) => {
+      repeat.replaceChildren(...repeatOptions(due.value, value).map((o) => new Option(o.label, o.value)));
+      repeat.value = value;
+    };
+    fillRepeat(rule);
+    // adiar o card desta semana não muda a regra; numa tarefa nova, o dia acompanha a data
+    due.onchange = () => fillRepeat(editing ? repeat.value : rebaseRepeat(repeat.value, due.value));
+    repeat.onchange = () => {
+      if (repeat.value && !due.value) due.value = nextOccurrence(repeat.value, localToday());
+    };
+    mk("Repetir", repeat);
     const colSel = document.createElement("select");
     for (const c of COLUMNS) {
       const o = document.createElement("option");
@@ -1090,7 +1143,7 @@ export class KanbanBoard {
       del.onclick = () => {
         if (!armed) {
           armed = true;
-          del.textContent = "Confirmar exclusão?";
+          del.textContent = rule ? "Apagar só esta? Ela volta a repetir" : "Confirmar exclusão?";
           del.classList.add("confirm");
           return;
         }
@@ -1127,6 +1180,7 @@ export class KanbanBoard {
         due: due.value,
         col,
       };
+      if (repeat.value !== rule) payload.repeat = repeat.value;
       if (editing && task) {
         this.room.send("task:update", { id: task.id, ...payload });
         this.maybePromptBlock(task.id, col, task.col); // F4: motivo se foi pra Travado

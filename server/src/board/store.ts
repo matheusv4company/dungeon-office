@@ -1,5 +1,6 @@
 import { promises as fs, mkdirSync, writeFileSync, renameSync } from "fs";
 import * as path from "path";
+import { DEFAULT_TEMPLATES, type RecurringTask, type TaskTemplate } from "./recurring";
 
 /** Dados crus de um card persistido. */
 export type TaskData = {
@@ -38,6 +39,7 @@ export type TaskData = {
   awardedWeek?: string;
   size?: string;
   clientWeight?: number;
+  recurId?: string;
 };
 
 export type ClientColor = { name: string; color: string };
@@ -50,6 +52,8 @@ export type BoardData = {
   removedClients: string[];
   removedMembers: string[];
   lastDailyAt: number; // começo da última daily (0 = nunca houve)
+  recurring: RecurringTask[];
+  templates: TaskTemplate[];
 };
 
 // Em producao a CWD do servidor e /app (Dockerfile), entao /app/data — onde o
@@ -69,9 +73,20 @@ export async function loadBoard(): Promise<BoardData> {
       removedClients: Array.isArray(data.removedClients) ? data.removedClients.map(String) : [],
       removedMembers: Array.isArray(data.removedMembers) ? data.removedMembers.map(String) : [],
       lastDailyAt: Number(data.lastDailyAt) || 0,
+      recurring: Array.isArray(data.recurring) ? data.recurring : [],
+      templates: Array.isArray(data.templates) ? data.templates : DEFAULT_TEMPLATES,
     };
   } catch {
-    return { tasks: [], clients: [], members: [], removedClients: [], removedMembers: [], lastDailyAt: 0 };
+    return {
+      tasks: [],
+      clients: [],
+      members: [],
+      removedClients: [],
+      removedMembers: [],
+      lastDailyAt: 0,
+      recurring: [],
+      templates: DEFAULT_TEMPLATES,
+    };
   }
 }
 

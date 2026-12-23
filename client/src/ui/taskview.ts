@@ -13,6 +13,7 @@ export type TaskView = {
   order: number;
   archived: boolean;
   completedAt: number; // ms em que ficou pronta (0 = ainda não)
+  recurId: string; // nasceu de uma repetição (id da regra)
   unit: string; // "" | "ia" | "mkt"
   // F2 — gate de entrega
   delivered: boolean;

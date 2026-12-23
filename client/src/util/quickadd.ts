@@ -14,7 +14,7 @@ export type QuickTask = {
   due: string; // "YYYY-MM-DD" ou ""
   /** "" · "dia" (dias úteis) · "sem:1,3" (0=dom…6=sáb) · "mes:5". Mesmo formato do servidor. */
   repeat: string;
-  warn: string[];
+  warn: Array<{ field: "title" | "assignee" | "client"; text: string; word?: string }>;
 };
 
 export type QuickContext = { members: string[]; clients: string[]; today?: string };
@@ -90,7 +90,33 @@ export function describeRepeat(repeat: string): string {
   if (!repeat) return "";
   if (repeat === "dia") return "todo dia útil";
   if (repeat.startsWith("mes:")) return `todo dia ${repeat.slice(4)}`;
-  return `toda ${repeat.slice(4).split(",").map((n) => WEEKDAY_LABEL[Number(n)]).join(" e ")}`;
+  const days = repeat.slice(4).split(",").map(Number);
+  return `${days[0] % 6 ? "toda" : "todo"} ${days.map((n) => WEEKDAY_LABEL[n]).join(" e ")}`;
+}
+
+/** Opções de "Repetir" pra uma tarefa desta data (como no Google Agenda), mais a atual se for outra. */
+export function repeatOptions(due: string, current = ""): Array<{ value: string; label: string }> {
+  const day = due || localToday();
+  const values = ["", "dia", `sem:${weekdayOf(day)}`, `mes:${Math.min(28, Number(day.slice(8, 10)))}`];
+  if (!values.includes(current)) values.push(current);
+  return values.map((value) => ({ value, label: value ? describeRepeat(value) : "não repete" }));
+}
+
+/** Trocou a data de uma tarefa semanal ou mensal: o dia em que ela repete acompanha. */
+export function rebaseRepeat(repeat: string, due: string): string {
+  if (due && /^sem:\d$/.test(repeat)) return `sem:${weekdayOf(due)}`;
+  if (due && repeat.startsWith("mes:")) return `mes:${Math.min(28, Number(due.slice(8, 10)))}`;
+  return repeat; // "dia" e várias vezes por semana não dependem da data
+}
+
+/** Volta a escrever a tarefa numa linha que o parseQuick lê igual. */
+export function formatQuick(q: Omit<QuickTask, "warn">, today = localToday()): string {
+  let when = q.due && `${q.due.slice(8, 10)}/${q.due.slice(5, 7)}`;
+  if (when && q.due.slice(0, 4) !== today.slice(0, 4)) when += `/${q.due.slice(0, 4)}`;
+  if (q.repeat && q.due === nextOccurrence(q.repeat, today)) when = ""; // a regra já diz
+  return [q.title, q.assignee && `@${q.assignee}`, q.client && `#${q.client}`, when, describeRepeat(q.repeat)]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Acha o nome registrado em que `rest` começa (o mais longo), ou o único que combina com a 1ª palavra. */
@@ -177,8 +203,12 @@ export function parseQuick(line: string, ctx: QuickContext): QuickTask {
       continue;
     }
     if (r.name) out[isClient ? "client" : "assignee"] = r.name;
-    else if (r.many) out.warn.push(`"${r.word}" pode ser ${r.many.join(" ou ")}`);
-    else out.warn.push(`${isClient ? "cliente" : "pessoa"} "${r.word}" não está na lista`);
+    else {
+      const text = r.many
+        ? `"${r.word}" pode ser ${r.many.join(" ou ")}`
+        : `${isClient ? "cliente" : "pessoa"} "${r.word}" não está na lista`;
+      out.warn.push({ field: isClient ? "client" : "assignee", text, word: r.word });
+    }
     s = `${s.slice(0, at)}${s.slice(at + 1 + r.len)}`;
     from = Math.max(0, at - 1);
   }
@@ -202,6 +232,6 @@ export function parseQuick(line: string, ctx: QuickContext): QuickTask {
   }
   if (out.repeat) out.due = nextOccurrence(out.repeat, out.due || today);
   out.title = s;
-  if (!s) out.warn.push("faltou o nome da tarefa");
+  if (!s) out.warn.push({ field: "title", text: "faltou o nome da tarefa" });
   return out;
 }

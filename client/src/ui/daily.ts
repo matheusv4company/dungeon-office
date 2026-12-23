@@ -345,17 +345,13 @@ export class DailyView {
     const q = parseQuick(text, { members: this.host.members(), clients: this.host.clients() });
     if (q.warn.length && this.warnedFor !== text) {
       this.warnedFor = text;
-      this.warn.textContent = `${q.warn.join("; ")}. Enter de novo cria assim mesmo.`;
+      this.warn.textContent = `${q.warn.map((w) => w.text).join("; ")}. Enter de novo cria assim mesmo.`;
       return;
     }
     const who = this.st.dailyWho;
-    this.room.send("task:create", {
-      title: q.title,
-      assignee: q.assignee || (who === NOBODY ? "" : who),
-      client: q.client,
-      due: q.due || localToday(),
-      col: "afazer",
-    });
+    const { title, client, repeat } = q;
+    const assignee = q.assignee || (who === NOBODY ? "" : who);
+    this.room.send("task:createMany", { items: [{ title, client, repeat, assignee, due: q.due || localToday() }] });
     this.add.value = "";
     this.warn.textContent = "";
     this.warnedFor = "";
