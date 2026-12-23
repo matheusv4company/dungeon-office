@@ -23,7 +23,6 @@ import {
   type ProgressView,
 } from "../progress/store";
 import { getFlags } from "../gamification/flags";
-import { reviewDelivery, type ProofImage } from "../gamification/aiReview";
 import {
   loadVault,
   saveVault,
@@ -57,9 +56,7 @@ const MAP_W = 960;
 const MAP_H = 1824;
 const COLS = new Set(["backlog", "afazer", "fazendo", "travado", "feito"]);
 const UNITS = new Set(["", "ia", "mkt"]); // empresa dona da tarefa
-const FORMATS = new Set(["drive", "print", "none"]); // formato da entrega
 const EMOTES = new Set(["👍", "❤️", "😂", "🎉", "👏", "😮", "🔥", "✅"]); // F7 V2: whitelist de emoji
-const IMG_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]); // print aceito pela visao
 const SIZES = new Set(["", "PP", "P", "M", "G", "GG"]); // F6 — tamanho (T-shirt)
 const WEIGHTS = new Set([70, 100, 150]); // F6 — peso do cliente (×0.7/1.0/1.5)
 // F6 — Pontos de Entrega: PE_base = Tamanho × PesoCliente; modulado pelo FatorPrazo.
@@ -161,7 +158,6 @@ export class OfficeRoom extends Room<OfficeState> {
       t.delivered = !!d.delivered;
       t.deliveredAt = Number(d.deliveredAt) || 0;
       t.deliveredBy = String(d.deliveredBy ?? "");
-      t.deliveryFormat = String(d.deliveryFormat ?? "");
       t.proof = String(d.proof ?? "");
       t.deliverNote = String(d.deliverNote ?? "");
       t.verified = !!d.verified;
@@ -200,9 +196,24 @@ export class OfficeRoom extends Room<OfficeState> {
       if (!this.removedClients.has(t.client)) this.register(this.state.clientColors, t.client);
       if (!this.removedMembers.has(t.assignee)) this.register(this.state.memberColors, t.assignee);
     });
+    // entregas que ainda esperavam aprovação quando ela deixou de existir: valem como entregues
+    let accepted = 0;
+    this.state.tasks.forEach((t) => {
+      if (!t.delivered || t.verified) return;
+      this.acceptDelivery(t);
+      accepted++;
+    });
+    if (accepted) {
+      this.persistBoard();
+      console.log(`[entregas] ${accepted} que esperavam aprovação foram aceitas`);
+    }
 
     // Cofre: carrega (decifra) as entradas do disco pra memoria. Fica FORA do schema.
     this.vaultEntries = loadVault();
+
+    // Aba aberta desde antes de uma publicação pode mandar mensagem que não existe mais: ignora.
+    // Sem isto o Colyseus derruba a conexão dela.
+    this.onMessage("*", () => {});
 
     // Client-authoritative: cada cliente envia sua posicao; retransmitimos.
     this.onMessage("move", (client, msg: MoveMsg) => {
@@ -439,73 +450,24 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
     });
 
-    // ---------- F2: gate de entrega (escrow — "Feito" sozinho NAO credita) ----------
+    // ---------- entrega ao cliente ("Feito" sozinho não credita ponto) ----------
 
-    // Entregar ao cliente: exige prova (link). Carimba deliveredAt no SERVIDOR (anti-forja).
-    // Fica "aguardando verificacao" — nenhum ponto e creditado aqui (escrow).
-    edit(
-      "task:deliver",
-      (
-        client,
-        msg: { id?: string; proof?: string; note?: string; format?: string; image?: string; imageType?: string },
-      ) => {
-        // F4 (V2): NENHUMA rejeicao e mais silenciosa — toda falha responde o MOTIVO
-        // pro autor ("clicei e nada aconteceu" nunca mais). Inclusive flag desligado
-        // (o cliente pode ter caido no default tudo-on se o /config falhou no boot).
-        const fail = (reason: string) => client.send("task:deliverError", { reason });
-        if (!getFlags().gate) return fail("A entrega ao cliente está desativada no servidor no momento.");
-        const t = this.state.tasks.get(String(msg?.id ?? ""));
-        if (!t || t.col !== "feito") return fail("A tarefa precisa estar na coluna Feito pra ser entregue.");
-        if (t.delivered) return fail("Essa tarefa já foi entregue. Use Devolver antes de reentregar.");
-        // 3 formatos: "drive" (link, IA confia) | "print" (imagem, IA VE) | "none" (sem comprovacao -> Matheus aprova)
-        const format = FORMATS.has(String(msg?.format)) ? String(msg.format) : "drive";
-        let proof = "";
-        let image: ProofImage | undefined;
-        if (format === "drive") {
-          proof = String(msg?.proof ?? "").trim().slice(0, 300);
-          if (!/^https?:\/\/\S+/i.test(proof)) return fail("Link inválido — cole um endereço que começa com http(s)://.");
-        } else if (format === "print") {
-          const data = String(msg?.image ?? "");
-          const mt = String(msg?.imageType ?? "");
-          if (!data || !IMG_TYPES.has(mt)) return fail("Imagem inválida — anexe um print PNG/JPG.");
-          if (data.length > 8_000_000) return fail("Imagem grande demais (máx ~6MB) — tente um print menor.");
-          image = { data, mediaType: mt as ProofImage["mediaType"] };
-        }
-        // format === "none": sem prova nem imagem (vai pra aprovacao manual do Matheus)
-        // Sem trava de identidade na entrega (time de confiança): qualquer um marca entregue.
-        this.markDelivered(client, t, format, proof, String(msg?.note ?? "").trim().slice(0, 280));
-        this.persistBoard();
-        // IA so pra drive/print. "none" NAO chama IA — fica aguardando a aprovacao do aprovador.
-        if (format !== "none" && getFlags().aiReview) void this.runAiReview(t.id, client.sessionId, image);
-      },
-    );
-
-    // Verificar (sign-off): libera o selo verde + carimba QUEM verificou (anti-forja simetrico;
-    // base pro F6 sinalizar conluio). F2 nao credita ponto (isso e F6). O design permite o dono da
-    // conta assinar a propria entrega, entao NAO bloqueio self-verify aqui — o carimbo fica de registro.
-    edit("task:verify", (client, msg: { id?: string }) => {
-      if (!getFlags().gate) return;
+    // Vale na hora, sem aprovação de ninguém. O link é opcional, mas se vier tem de ser um link.
+    edit("task:deliver", (client, msg: { id?: string; proof?: string; note?: string }) => {
+      // toda recusa diz o motivo ("cliquei e nada aconteceu" nunca mais)
+      const fail = (reason: string) => client.send("task:deliverError", { reason });
+      if (!getFlags().gate) return fail("A entrega ao cliente está desativada no servidor no momento.");
       const t = this.state.tasks.get(String(msg?.id ?? ""));
-      if (!t || !t.delivered) return; // so verifica o que foi entregue
-      if (!this.canSignOff(client, t)) return;
-      this.signOff(client, t);
+      if (!t || t.col !== "feito") return fail("A tarefa precisa estar na coluna Feito pra ser entregue.");
+      if (t.delivered) return fail("Essa tarefa já foi entregue. Use Devolver antes de entregar de novo.");
+      const proof = String(msg?.proof ?? "").trim().slice(0, 300);
+      if (proof && !/^https?:\/\/\S+$/i.test(proof)) return fail("Link inválido: precisa começar com http:// ou https://.");
+      this.markDelivered(client, t, proof, String(msg?.note ?? "").trim().slice(0, 280));
       this.persistBoard();
     });
 
-    // Aprova de uma vez tudo que espera aprovação (daily).
-    edit("task:verifyAll", (client) => {
-      if (!getFlags().gate) return;
-      let n = 0;
-      this.state.tasks.forEach((t) => {
-        if (!t.delivered || t.verified || t.archived || !this.canSignOff(client, t)) return;
-        this.signOff(client, t);
-        n++;
-      });
-      if (n) this.persistBoard();
-    });
-
-    // Um clique na daily: "done" (feita + entregue sem comprovação; aprovada junto se quem clicou
-    // aprova), "tomorrow" (próximo dia útil), "today", "block" (com motivo) e "unblock".
+    // Um clique na daily: "done" (feita + entregue), "tomorrow" (próximo dia útil), "today",
+    // "block" (com motivo) e "unblock".
     edit("task:quick", (client, msg: { id?: string; action?: string; reason?: string }) => {
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t || t.archived) return;
@@ -523,10 +485,7 @@ export class OfficeRoom extends Room<OfficeState> {
       switch (msg?.action) {
         case "done":
           go("feito");
-          if (getFlags().gate && !t.delivered) {
-            this.markDelivered(client, t, "none", "", "");
-            if (this.canSignOff(client, t)) this.signOff(client, t);
-          }
+          if (getFlags().gate && !t.delivered) this.markDelivered(client, t);
           break;
         case "tomorrow":
           setDue(addBusinessDays(todayBR(), 1));
@@ -665,13 +624,9 @@ export class OfficeRoom extends Room<OfficeState> {
 
     // arquiva todos os cards em "Feito" (somem do board, mas ficam no historico)
     edit("board:archiveDone", () => {
-      const gateOn = getFlags().gate;
       let changed = false;
       this.state.tasks.forEach((t) => {
         if (t.col !== "feito" || t.archived) return;
-        // entrega em escrow (entregue mas ainda nao verificada) NAO arquiva: ficaria orfa
-        // (a UI do gate some no card arquivado), presa sem poder verificar nem devolver.
-        if (gateOn && t.delivered && !t.verified) return;
         t.archived = true;
         changed = true;
       });
@@ -1384,36 +1339,22 @@ export class OfficeRoom extends Room<OfficeState> {
     return max + 1;
   }
 
-  /** Carimba a entrega; fica aguardando verificação (IA em drive/print, aprovação em "none"). */
-  private markDelivered(client: Client, t: Task, format: string, proof: string, note: string) {
+  /** Entregou, está entregue: carimba quem e quando (hora do servidor) e credita o responsável. */
+  private markDelivered(client: Client, t: Task, proof = "", note = "") {
     const p = this.state.players.get(client.sessionId);
     t.delivered = true;
-    t.deliveredAt = Date.now(); // carimbo autoritativo do servidor
+    t.deliveredAt = Date.now();
     t.deliveredBy = (p?.memberId || p?.name || "").slice(0, 60);
-    t.deliveryFormat = format;
     t.proof = proof;
     t.deliverNote = note;
-    t.verified = false;
-    t.aiScore = -1;
-    t.aiNote = "";
+    this.acceptDelivery(t);
   }
 
-  /**
-   * Entrega "sem comprovação" só pode ser aprovada pelo aprovador (env GAMIF_APPROVER); sem
-   * aprovador definido, por qualquer um. Drive/print podem ser verificadas por qualquer um.
-   */
-  private canSignOff(client: Client, t: Task): boolean {
-    const approver = normId(process.env.GAMIF_APPROVER || "");
-    if (t.deliveryFormat !== "none" || !approver) return true;
-    return this.state.players.get(client.sessionId)?.memberId === approver;
-  }
-
-  private signOff(client: Client, t: Task) {
-    const p = this.state.players.get(client.sessionId);
+  private acceptDelivery(t: Task) {
     t.verified = true;
-    t.verifiedBy = (p?.memberId || p?.name || "").slice(0, 60);
-    t.verifiedAt = Date.now();
-    this.creditIfVerified(t); // F6: libera o escrow -> credita PE (idempotente)
+    t.verifiedBy = t.deliveredBy;
+    t.verifiedAt = t.deliveredAt;
+    this.credit(t);
   }
 
   /** Cria um card (padrão: fim de "A fazer") e registra cliente e responsável nas listas. */
@@ -1576,7 +1517,7 @@ export class OfficeRoom extends Room<OfficeState> {
   private markColumn(t: Task, newCol: string) {
     if (newCol === t.col) return;
     // Sair de "feito" pra trás = retrabalho: o ciclo recomeça, então zera o estado de entrega.
-    // Senão o card volta com o selo "Verificado" e a prova antiga sem reentrega (escrow furado).
+    // Senão o card volta com o selo "Entregue" e o link antigo, sem ter sido reentregue.
     if (t.col === "feito" && newCol !== "feito") this.resetDelivery(t);
     // F4 — pausa REAL do relógio: acumula o tempo parado em "Travado" pra ESTENDER o prazo.
     if (newCol === "travado") {
@@ -1592,9 +1533,9 @@ export class OfficeRoom extends Room<OfficeState> {
     if (newCol === "feito" && t.completedAt === 0) t.completedAt = Date.now();
   }
 
-  /** Zera todo o estado de entrega/escrow de um card (retrabalho ou "Devolver"). */
+  /** Zera todo o estado de entrega de um card (retrabalho ou "Devolver") e estorna os pontos. */
   private resetDelivery(t: Task) {
-    // F6: se já creditou PE, estorna SEMPRE que houver crédito (escrow revogado) ANTES de limpar.
+    // F6: se já creditou PE, estorna SEMPRE que houver crédito, ANTES de limpar.
     // NÃO gate no flag progression nem exige awardedTo: se o estorno é pulado mas os campos são
     // zerados, o PE fica órfão no membro E o card volta elegível a novo crédito (dobro). Fallback
     // pro assignee cobre dados migrados (creditados antes de awardedTo existir). clawbackPE é
@@ -1630,10 +1571,9 @@ export class OfficeRoom extends Room<OfficeState> {
     return Math.round(base * peso * (atrasou ? 0.6 : 1.0) * 10) / 10;
   }
 
-  /** F6 — credita PE ao RESPONSÁVEL quando a entrega vira Verificada. Idempotente (scoreAwarded). */
-  private creditIfVerified(t: Task) {
-    if (!getFlags().progression) return;
-    if (!t.verified || t.scoreAwarded > 0) return; // não verificada ou já creditada
+  /** F6 — credita PE ao RESPONSÁVEL pela entrega. Idempotente (scoreAwarded). */
+  private credit(t: Task) {
+    if (!getFlags().progression || t.scoreAwarded > 0) return;
     const who = normId(t.assignee);
     if (!who) return; // sem responsável -> não há a quem creditar
     const pe = this.computePE(t);
@@ -1644,10 +1584,10 @@ export class OfficeRoom extends Room<OfficeState> {
     const view = awardPE(who, t.assignee, pe);
     this.sendProgressTo(who, view);
     this.applyStatsTo(who, view.level); // F7: aplica bônus do novo nível ao vivo (level-up cura/sobe stats)
-    if (getFlags().cosmetics) this.celebrateDelivery(who, pe, view.level); // F8: juice da entrega verificada
+    if (getFlags().cosmetics) this.celebrateDelivery(who, pe, view.level); // F8: juice da entrega
   }
 
-  /** F8 — celebração da entrega verificada: burst no mundo (glória pública) + toast privado pro autor. */
+  /** F8 — celebração da entrega: burst no mundo (glória pública) + toast privado pro autor. */
   private celebrateDelivery(memberId: string, pe: number, level: number) {
     for (const c of this.clients) {
       const p = this.state.players.get(c.sessionId);
@@ -1690,70 +1630,6 @@ export class OfficeRoom extends Room<OfficeState> {
     }
   }
 
-  /**
-   * F3 — avalia a entrega com a IA (Haiku) em 2o plano. NUNCA trava o board: reviewDelivery
-   * trata timeout/erro/sem-chave devolvendo null. >=7 verifica (libera o escrow) e publica a
-   * nota; 4-6 e <4 NAO verificam e o feedback vai SEMPRE PRIVADO pro responsavel (vergonha
-   * privada). Sem avaliacao -> deixa em escrow pro sign-off manual (degrada como o F2).
-   */
-  private async runAiReview(taskId: string, sessionId: string, image?: ProofImage) {
-    const t0 = this.state.tasks.get(taskId);
-    if (!t0) return;
-    const deliveredAt0 = t0.deliveredAt; // token de identidade DESTA entrega (anti-race)
-    // snapshot pro prompt (a tarefa pode mudar enquanto a IA pensa). A imagem (print) vem do
-    // deliver e NAO fica guardada no card — e transitoria, so pra a IA avaliar.
-    const result = await reviewDelivery({
-      title: t0.title,
-      desc: t0.desc,
-      client: t0.client,
-      unit: t0.unit,
-      proof: t0.proof,
-      image,
-    });
-    // re-busca: ignora resultado tardio se foi devolvida/movida/deletada/verificada OU
-    // RE-ENTREGUE no meio (deliveredAt mudou) — senao a nota da entrega antiga aplicaria na nova.
-    const t = this.state.tasks.get(taskId);
-    if (!t || !t.delivered || t.col !== "feito" || t.verified || t.deliveredAt !== deliveredAt0) return;
-    // feedback vai pro DONO ATUAL da entrega (sobrevive a reconexao via memberId; convidado cai no sessionId)
-    const client = this.findDeliverer(t.deliveredBy, sessionId);
-    if (!result) {
-      // degradou: entrega fica em escrow (verificacao manual). Avisa so o responsavel.
-      client?.send("ai:feedback", { status: "unavailable", score: -1, note: "" });
-      return;
-    }
-    if (result.score >= 7) {
-      // aprovado: gloria publica — verifica e mostra a nota a todos
-      t.verified = true;
-      t.verifiedBy = "IA";
-      t.verifiedAt = Date.now();
-      t.aiScore = result.score;
-      t.aiNote = result.note;
-      this.creditIfVerified(t); // F6: a IA aprovou -> credita PE (idempotente)
-      this.persistBoard();
-      client?.send("ai:feedback", { status: "verified", score: result.score, note: result.note });
-    } else {
-      // 4-6 (parcial) ou <4 (baixo): NAO verifica; feedback PRIVADO, nada publico no card
-      const status = result.score >= 4 ? "partial" : "low";
-      client?.send("ai:feedback", { status, score: result.score, note: result.note });
-    }
-  }
-
-  /**
-   * Acha o cliente que e o DONO ATUAL da entrega. Por memberId (sobrevive a reconexao: o
-   * sessionId muda, mas o memberId nao). Convidado (deliveredBy = nome, sem memberId) cai no
-   * sessionId capturado no deliver. Se ninguem casar (saiu de vez), o feedback se perde — ok:
-   * a entrega fica em escrow e ele reentrega/ve o estado quando voltar.
-   */
-  private findDeliverer(deliveredBy: string, fallbackSessionId: string): Client | undefined {
-    if (deliveredBy) {
-      for (const c of this.clients) {
-        const p = this.state.players.get(c.sessionId);
-        if (p?.memberId && p.memberId === deliveredBy) return c;
-      }
-    }
-    return this.clients.find((c) => c.sessionId === fallbackSessionId);
-  }
-
   /** Serializa o board atual (tarefas + cores de cliente/membro) e agenda a gravacao. */
   private persistBoard() {
     const tasks: TaskData[] = [];
@@ -1776,7 +1652,6 @@ export class OfficeRoom extends Room<OfficeState> {
         delivered: t.delivered,
         deliveredAt: t.deliveredAt,
         deliveredBy: t.deliveredBy,
-        deliveryFormat: t.deliveryFormat,
         proof: t.proof,
         deliverNote: t.deliverNote,
         verified: t.verified,

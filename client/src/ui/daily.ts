@@ -6,7 +6,6 @@
  * mesma pessoa, sem ninguém precisar compartilhar a tela. O KanbanBoard hospeda esta tela.
  */
 import type { Room } from "../net/room";
-import { amApprover } from "../net/config";
 import { addBusinessDays, addDays, localToday, parseQuick, weekdayName } from "../util/quickadd";
 import { contrast, overdueChip, type TaskView } from "./taskview";
 
@@ -108,7 +107,6 @@ export class DailyView {
   private timeEl = el("div", "dy-time");
   private prev = el("button", "dy-nav", "◀");
   private next = el("button", "dy-nav", "▶");
-  private approve = el("button", "dy-ok");
   private ring = el("div", "dy-ring");
   private cols: Array<{ title: HTMLElement; list: HTMLDivElement }> = [];
   private add = el("input", "dy-add");
@@ -131,8 +129,7 @@ export class DailyView {
     this.next.title = "Próxima pessoa (seta →)";
     this.prev.onclick = () => this.step(-1);
     this.next.onclick = () => this.step(1);
-    this.approve.onclick = () => this.room.send("task:verifyAll", {});
-    head.append(this.prev, this.avatar, this.nameEl, this.next, this.timeEl, el("div", "dy-sp"), this.approve, end);
+    head.append(this.prev, this.avatar, this.nameEl, this.next, this.timeEl, el("div", "dy-sp"), end);
 
     const grid = el("div", "dy-cols");
     for (let i = 0; i < 3; i++) {
@@ -264,10 +261,6 @@ export class DailyView {
       b.onclick = () => this.room.send("daily:go", { who: n });
       this.ring.appendChild(b);
     }
-
-    const waiting = this.host.tasks().filter((t) => t.delivered && !t.verified && !t.archived).length;
-    this.approve.style.display = amApprover() && waiting ? "" : "none";
-    this.approve.textContent = `✓ Aprovar ${waiting === 1 ? "1 entrega" : `${waiting} entregas`}`;
 
     const g = this.groups(who);
     const nextDay = addBusinessDays(localToday(), 1);

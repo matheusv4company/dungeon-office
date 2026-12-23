@@ -723,14 +723,6 @@ export class OfficeScene extends Phaser.Scene {
       playDeathSound(); // som LOCAL de morte (só quem morreu ouve)
       this.onDied();
     });
-    // F3: feedback PRIVADO da IA sobre a MINHA entrega (só eu recebo). Toast acima do kanban.
-    room.onMessage(
-      "ai:feedback",
-      (m: { status?: string; score?: number; note?: string }) => {
-        if (this.room !== room) return;
-        this.showAiFeedback(String(m?.status ?? ""), Number(m?.score ?? -1), String(m?.note ?? ""));
-      },
-    );
     // F8 (V2): quais salas estão REALMENTE gravando (sessão aberta no servidor) — o
     // badge só pode dizer "🔴 transcrevendo" quando a sessão existe de verdade.
     room.onMessage("meeting:rec", (m: { zones?: number[] }) => {
@@ -845,7 +837,7 @@ export class OfficeScene extends Phaser.Scene {
         });
       },
     );
-    // F8: celebração da entrega verificada — burst no mundo (todos no andar veem) + toast privado.
+    // F8: celebração da entrega — burst no mundo (todos no andar veem) + toast privado.
     room.onMessage("celebrate", (m: { x?: number; y?: number }) => {
       if (this.room !== room || !getFlags().cosmetics) return;
       const x = Number(m?.x);
@@ -856,7 +848,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     room.onMessage("celebrate:self", (m: { pe?: number; level?: number }) => {
       if (this.room !== room || !getFlags().cosmetics) return;
-      this.showToast(`✨ Entrega verificada! +${Number(m?.pe ?? 0)} PE · Nível ${Number(m?.level ?? 1)}`, "#15803d", 2600);
+      this.showToast(`✨ Entrega registrada! +${Number(m?.pe ?? 0)} PE · Nível ${Number(m?.level ?? 1)}`, "#15803d", 2600);
     });
     this.refreshRoster();
     this.showReconnecting(false);
@@ -1828,43 +1820,6 @@ export class OfficeScene extends Phaser.Scene {
     this.time.delayedCall(ms, () => t.remove());
   }
 
-  /**
-   * F3 — feedback PRIVADO da IA sobre a minha entrega. Banner no topo, acima do kanban
-   * (z-index alto), cor por status, sumindo em ~10s ou ao clicar. Só EU recebo (vergonha
-   * privada): nota baixa/parcial nunca aparece pra ninguém além do responsável.
-   */
-  private showAiFeedback(status: string, score: number, note: string) {
-    const meta: Record<string, { bg: string; icon: string; head: string }> = {
-      verified: { bg: "#15803d", icon: "✅", head: "IA aprovou sua entrega" },
-      partial: { bg: "#b45309", icon: "🛠️", head: "Quase lá — a IA achou que falta um pouco" },
-      low: { bg: "#9f5fb0", icon: "✋", head: "A IA achou que falta bastante (só você vê isto)" },
-      unavailable: { bg: "#475569", icon: "📤", head: "Entregue! Avaliação da IA indisponível agora" },
-    };
-    const m = meta[status] ?? meta.unavailable;
-    const scoreStr = score >= 0 ? ` (${score}/10)` : "";
-    const body =
-      status === "unavailable"
-        ? "Sua entrega ficou registrada. Peça uma verificação manual a alguém do time."
-        : note || "(sem comentário)";
-    const el = document.createElement("div");
-    el.style.cssText =
-      "position:fixed;left:50%;top:18px;transform:translateX(-50%);z-index:10080;max-width:min(440px,92vw);" +
-      `background:${m.bg};color:#fff;font:13px/1.45 system-ui,Segoe UI;padding:12px 16px;border-radius:10px;` +
-      "box-shadow:0 8px 30px #000b;cursor:pointer;";
-    const h = document.createElement("div");
-    h.style.cssText = "font-weight:700;margin-bottom:3px;";
-    h.textContent = `${m.icon} ${m.head}${scoreStr}`;
-    const p = document.createElement("div");
-    p.textContent = body;
-    const tip = document.createElement("div");
-    tip.style.cssText = "font-size:11px;opacity:.75;margin-top:5px;";
-    tip.textContent = "clique para fechar";
-    el.append(h, p, tip);
-    el.onclick = () => el.remove();
-    document.body.appendChild(el);
-    this.time.delayedCall(10000, () => el.remove());
-  }
-
   private playBeep() {
     try {
       const Ctx =
@@ -2029,7 +1984,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /**
-   * F8 — celebração da entrega verificada (juice). Burst VERDE/DOURADO subindo (cura/conquista),
+   * F8 — celebração da entrega (juice). Burst VERDE/DOURADO subindo (cura/conquista),
    * distinto do laranja do combate. Reusa as partículas flameDot. Efêmero, sem feed/spam.
    */
   private celebrateBurst(x: number, y: number) {

@@ -44,13 +44,11 @@ app.use((req, res, next) => {
 });
 
 app.get("/health", (_req, res) => {
-  // `ai` diz se o processo enxerga a ANTHROPIC_API_KEY (booleano — nunca a chave em si)
-  // e se o flag da avaliacao esta ligado. Serve pra diagnosticar o "IA indisponivel".
+  // `ai` diz se o processo enxerga a ANTHROPIC_API_KEY, usada nas atas (booleano, nunca a chave)
   res.json({
     ok: true,
     voice: voiceReady,
     ai: !!process.env.ANTHROPIC_API_KEY,
-    aiReview: getFlags().aiReview,
     vault: vaultReady(), // booleano — VAULT_KEY presente e valida (nunca a chave)
     backup: listBackups().at(-1) ?? null, // dia da última cópia diária
   });
@@ -59,8 +57,8 @@ app.get("/health", (_req, res) => {
 // Feature flags da gamificacao — o cliente le isto no boot e so liga cada feature
 // se o flag estiver on. O dono desliga qualquer coisa setando GAMIF_X=0 no Coolify.
 app.get("/config", (_req, res) => {
-  // approver = memberId (nome de login normalizado) de quem aprova entregas "sem comprovacao".
-  // O cliente usa pra mostrar o botao "Aprovar" só pra ele; vazio = qualquer um aprova.
+  // approver = memberId (nome de login normalizado) de quem libera acessos e vê o registro do
+  // cofre. O cliente usa só pra mostrar os botões; vazio = qualquer membro.
   res.json({ flags: getFlags(), approver: normId(process.env.GAMIF_APPROVER || ""), vault: vaultReady() });
 });
 
@@ -189,10 +187,8 @@ const clientDist = path.join(__dirname, "..", "..", "client", "dist");
 app.use(express.static(clientDist));
 
 const httpServer = createServer(app);
-// maxPayload: o DEFAULT do @colyseus/ws-transport é 4KB (!) — qualquer mensagem maior
-// (ex.: print de entrega em base64, ~150-300KB) era DERRUBADA no transporte sem nenhum
-// erro visível ("entregar com print não funciona"). 10MB cobre o print (guarda de 8MB
-// no handler) com folga pra mensagens futuras.
+// maxPayload: o DEFAULT do @colyseus/ws-transport é 4KB (!) e mensagem maior é derrubada sem
+// erro visível. Importar o cofre e criar tarefas em lote passam disso.
 const gameServer = new Server({
   transport: new WebSocketTransport({ server: httpServer, maxPayload: 10 * 1024 * 1024 }),
 });

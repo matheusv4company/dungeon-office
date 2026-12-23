@@ -17,18 +17,20 @@ export class Task extends Schema {
   @type("number") completedAt = 0; // ms da 1a vez que entrou em "feito" (0 = nunca; sticky)
   @type("number") committedDue = 0; // prazo (ms) congelado ao iniciar ("fazendo"); 0 = sem prazo
   @type("number") dueChanges = 0; // qtas vezes o prazo mudou apos sair do backlog (sinal de gaming)
-  // --- gamificacao F2: gate de entrega (escrow; "Feito" sozinho NAO credita) ---
+  // --- entrega ao cliente ("Feito" sozinho NAO credita ponto) ---
   @type("boolean") delivered = false; // entregue ao cliente de verdade (≠ "feito" interno)
   @type("number") deliveredAt = 0; // ms da entrega (carimbo do SERVIDOR)
-  @type("string") deliveredBy = ""; // quem confirmou a entrega (memberId/nome)
-  @type("string") proof = ""; // link/evidencia verificavel da entrega (clamp 300)
+  @type("string") deliveredBy = ""; // quem marcou a entrega (memberId/nome)
+  @type("string") proof = ""; // link do que foi entregue, opcional (clamp 300)
   @type("string") deliverNote = ""; // nota curta da entrega (clamp 280)
-  @type("boolean") verified = false; // sign-off / verificado (libera o escrow em F3/F6)
-  @type("string") verifiedBy = ""; // quem deu o sign-off (carimbo do servidor; anti-conluio em F6)
-  @type("number") verifiedAt = 0; // ms do sign-off (carimbo do servidor)
-  // --- gamificacao F3: nota da IA (so PUBLICA quando aprovou; nota baixa fica privada) ---
-  @type("number") aiScore = -1; // -1 = nao avaliada; 0-10 = nota (so preenchida se a IA aprovou)
-  @type("string") aiNote = ""; // justificativa PUBLICA (so para entrega aprovada pela IA)
+  // A aprovacao manual e a nota da IA sairam em 23/12/2026: hoje `verified` anda junto com
+  // `delivered`, so pra aba aberta na versao anterior (e uma volta a ela) ainda ler certo.
+  @type("boolean") verified = false;
+  // Daqui pra baixo, so no arquivo (sem @type nao vai pro navegador): o historico delas.
+  verifiedBy = "";
+  verifiedAt = 0;
+  aiScore = -1;
+  aiNote = "";
   // --- gamificacao F4: atraso amigavel ---
   @type("string") blockReason = ""; // motivo curto do "Travado" (pausa o relogio de atraso)
   @type("number") blockedMs = 0; // tempo total (ms) parado em "Travado" — ESTENDE o prazo (relogio pausado de verdade)
@@ -39,8 +41,5 @@ export class Task extends Schema {
   @type("string") awardedWeek = ""; // semana (YYYY-Www) do credito (pra estornar na semana CERTA)
   @type("string") size = ""; // "PP|P|M|G|GG" (tamanho; default M no calculo se vazio)
   @type("number") clientWeight = 100; // 70|100|150 (×0.7/1.0/1.5)
-  // formato da entrega: "" | "drive" (link, IA confia) | "print" (imagem, IA VE) | "none" (sem
-  // comprovacao -> aprovacao manual do Matheus). "" e tratado como "drive" (compat com entregas antigas)
-  @type("string") deliveryFormat = "";
   @type("string") recurId = ""; // nasceu de uma repetição (RecurringTask.id); "" = tarefa avulsa
 }

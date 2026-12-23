@@ -1,6 +1,6 @@
 /**
  * F8 (Update V2): resumo da reunião + extração de tarefas via Haiku.
- * Mesma disciplina do aiReview: NUNCA lança, degrada devolvendo null, chave só do
+ * NUNCA lança, degrada devolvendo null, chave só do
  * ambiente e jamais logada. Também persiste um log das atas em meetings.json (volume),
  * com o mesmo padrão de escrita atômica do board.
  */
@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync, renameSync, readFileSync } from "fs";
 import * as path from "path";
 import type { Utterance } from "./scribe";
 
-const MODEL = "claude-haiku-4-5-20251001"; // mesmo modelo aprovado do aiReview
+const MODEL = "claude-haiku-4-5-20251001";
 
 export type AtaTarefa = { titulo: string; responsavel: string; due: string; cliente: string };
 export type Ata = { resumo: string; decisoes: string[]; tarefas: AtaTarefa[] };

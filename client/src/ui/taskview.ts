@@ -15,16 +15,11 @@ export type TaskView = {
   completedAt: number; // ms em que ficou pronta (0 = ainda não)
   recurId: string; // nasceu de uma repetição (id da regra)
   unit: string; // "" | "ia" | "mkt"
-  // F2 — gate de entrega
+  // F2 — entrega ao cliente
   delivered: boolean;
   deliveredBy: string;
-  deliveryFormat: string; // "" | "drive" | "print" | "none"
-  proof: string;
+  proof: string; // link do que foi entregue ("" = sem link)
   deliverNote: string;
-  verified: boolean;
-  // F3 — nota da IA (pública só quando aprovada)
-  aiScore: number;
-  aiNote: string;
   // F4 — atraso amigável
   committedDue: number; // prazo congelado (ms); 0 = ainda não congelado, cai no due
   blockReason: string; // motivo do "Travado" (pausa o relógio)

@@ -6,8 +6,7 @@
 
 export type GamifFlags = {
   login: boolean; // F1 — tela de login por membro + PIN
-  gate: boolean; // F2 — gate de entrega (Feito -> Entregue -> Verificado)
-  aiReview: boolean; // F3 — nota da IA na entrega
+  gate: boolean; // F2 — entrega ao cliente (Feito -> Entregue)
   overdue: boolean; // F4 — chips de atraso amigaveis
   climate: boolean; // F5 — visao propria do atraso + clima do escritorio
   progression: boolean; // F6 — pontos de entrega / XP / nivel
@@ -59,7 +58,6 @@ export function getFlags(): GamifFlags {
   return {
     login: f("GAMIF_LOGIN"),
     gate: f("GAMIF_GATE"),
-    aiReview: f("GAMIF_AIREVIEW"),
     overdue: f("GAMIF_OVERDUE"),
     climate: f("GAMIF_CLIMATE"),
     progression: f("GAMIF_PROGRESSION"),

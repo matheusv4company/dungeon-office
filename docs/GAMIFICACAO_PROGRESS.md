@@ -41,7 +41,7 @@
 - `client/src/scenes/BootScene.ts` — `create()` async: `await loadConfig()` + `registerGam` antes
   de entrar na seleção. Boot não trava (promise nunca rejeita).
 
-**Flags expostos** (todos default ON): `login, gate, aiReview, overdue, climate, progression,
+**Flags expostos** (todos default ON): `login, gate, overdue, climate, progression,
 stats, cosmetics, social` + master `GAMIF_ALL`.
 
 **Como desligar:** não aplicável (infra). Para desligar features, ver os flags acima nas próximas seções.
@@ -197,6 +197,9 @@ e tratados. **Commit das correções:** (ver `git log` — "fix(gamificacao): ha
 ---
 
 ## F3 — Nota da IA (Haiku 4.5) ✅ FEITO
+
+> **Retirada em 23/12/2026**, junto com a aprovação manual da F2: entregar já conta os pontos. A flag
+> `GAMIF_AIREVIEW` não existe mais. As notas antigas seguem no `board.json`, sem aparecer na tela.
 **Commit:** (ver `git log`) · **Flag:** `GAMIF_AIREVIEW` (default ON). **Desligar:** `GAMIF_AIREVIEW=0`.
 
 **O que entrou:**
@@ -578,7 +581,7 @@ Desligar = setar a env no Coolify (= `0`) e redeploy — **sem rebuild, sem reve
 | F0 infra de flags + /config | (sem flag; base) | `452795c` |
 | F1 login membro+PIN | `GAMIF_LOGIN=0` | `55e51f1` |
 | F2 gate de entrega | `GAMIF_GATE=0` | `8740036` |
-| F3 nota da IA | `GAMIF_AIREVIEW=0` | `ed333ea` |
+| F3 nota da IA | retirada em 23/12/2026 | `ed333ea` |
 | F4 atraso amigável | `GAMIF_OVERDUE=0` | `e697cb3` |
 | F5 visão própria + clima | `GAMIF_CLIMATE=0` | `6801ed0` |
 | F6 progressão PE/XP/nível | `GAMIF_PROGRESSION=0` | `9ab23ba` |

@@ -6,8 +6,7 @@ import { loadMember } from "../auth/login";
 
 export type GamifFlags = {
   login: boolean; // F1 — tela de login por membro + PIN
-  gate: boolean; // F2 — gate de entrega (Feito -> Entregue -> Verificado)
-  aiReview: boolean; // F3 — nota da IA na entrega
+  gate: boolean; // F2 — entrega ao cliente (Feito -> Entregue)
   overdue: boolean; // F4 — chips de atraso amigaveis
   climate: boolean; // F5 — visao propria do atraso + clima do escritorio
   progression: boolean; // F6 — pontos de entrega / XP / nivel
@@ -29,7 +28,6 @@ export type GamifFlags = {
 const TODOS_ON: GamifFlags = {
   login: true,
   gate: true,
-  aiReview: true,
   overdue: true,
   climate: true,
   progression: true,
@@ -51,16 +49,11 @@ const TODOS_ON: GamifFlags = {
 
 let flags: GamifFlags = { ...TODOS_ON };
 let carregado = false;
-let approver = ""; // memberId de quem aprova entregas "sem comprovação" (vazio = qualquer um)
+let approver = ""; // memberId de quem libera acessos (vazio = qualquer membro)
 let vaultEnabled = false; // Central de Senhas operável no servidor (VAULT_KEY presente). Default OFF.
 
-/** memberId (nome de login normalizado) do aprovador de entregas sem comprovação. */
-export function getApprover(): string {
-  return approver;
-}
-
 /**
- * Sou eu quem aprova? (sem aprovador definido, qualquer membro logado). Só decide o que MOSTRAR:
+ * Sou eu quem libera acessos e vê o registro do cofre? (sem aprovador definido, qualquer membro logado). Só decide o que MOSTRAR:
  * o servidor confere de novo em toda ação.
  */
 export function amApprover(): boolean {

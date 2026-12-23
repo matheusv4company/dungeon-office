@@ -1,5 +1,5 @@
 import { getStateCallbacks, type Room } from "../net/room";
-import { getFlags, getApprover, amApprover } from "../net/config";
+import { getFlags, amApprover } from "../net/config";
 import { loadMember } from "../auth/login";
 import { daysToDue } from "../util/overdue";
 import { autoHex, contrast, fmtDate, overdueChip, type TaskView } from "./taskview";
@@ -98,21 +98,16 @@ function injectStyles() {
 .kb-chip.od-late{background:#fee2e2;color:#b91c1c;font-weight:700;}
 .kb-chip.od-rescue{background:#b91c1c;color:#fff;font-weight:700;}
 .kb-chip.od-block{background:#e5e7eb;color:#374151;}
-/* F2 — gate de entrega no card de "Feito" */
+/* F2 — entrega no card de "Feito" */
 .kb-gate{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:8px;
   border-top:1px dashed #e5e7eb;}
 .kb-seal{font-size:11px;font-weight:700;border-radius:5px;padding:2px 8px;}
-.kb-seal.wait{background:#e5e7eb;color:#6b7280;}
 .kb-seal.ok{background:#dcfce7;color:#15803d;}
 .kb-gbtn{font:11px system-ui;cursor:pointer;border:none;border-radius:6px;padding:5px 10px;font-weight:600;}
 .kb-gbtn.deliver{background:#2563eb;color:#fff;}
 .kb-gbtn.deliver:hover{background:#1d4ed8;}
-.kb-gbtn.verify{background:#16a34a;color:#fff;}
 .kb-gbtn.undo{background:#f3f4f6;color:#6b7280;}
 .kb-gate a.proof{font-size:11px;color:#2563eb;text-decoration:underline;word-break:break-all;}
-.kb-gate .by{font-size:10px;color:#9ca3af;width:100%;}
-.kb-deliver-hint{font-size:12px;color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0;
-  border-radius:7px;padding:8px 10px;margin-bottom:11px;}
 .kb-err{color:#b91c1c;font-size:12px;margin-top:4px;min-height:14px;}
 .kb-add{margin-top:8px;font:12px system-ui;color:#4b5563;background:#e9eaee;border:none;border-radius:7px;
   padding:7px;cursor:pointer;width:100%;text-align:left;}
@@ -179,7 +174,6 @@ export class KanbanBoard {
   private batch: BatchPanel;
   private plan: Plan = { templates: [], recurring: [] }; // modelos e repetições (o servidor manda)
   private modalBg: HTMLDivElement;
-  private deliverPaste?: (e: ClipboardEvent) => void; // F4: Ctrl+V de print no modal de entrega
   private opened = false;
   private openedByStream = false;
   private streamDismissed = false; // usuario fechou um board aberto por stream
@@ -512,10 +506,8 @@ export class KanbanBoard {
         id: t.id, title: t.title, desc: t.desc, assignee: t.assignee, client: t.client,
         due: t.due, col: t.col, order: t.order, archived: t.archived, unit: t.unit,
         completedAt: Number(t.completedAt) || 0, recurId: t.recurId ?? "",
-        delivered: !!t.delivered, deliveredBy: t.deliveredBy ?? "", deliveryFormat: t.deliveryFormat ?? "",
-        proof: t.proof ?? "",
-        deliverNote: t.deliverNote ?? "", verified: !!t.verified,
-        aiScore: typeof t.aiScore === "number" ? t.aiScore : -1, aiNote: t.aiNote ?? "",
+        delivered: !!t.delivered, deliveredBy: t.deliveredBy ?? "",
+        proof: t.proof ?? "", deliverNote: t.deliverNote ?? "",
         committedDue: typeof t.committedDue === "number" ? t.committedDue : 0, blockReason: t.blockReason ?? "",
         blockedMs: typeof t.blockedMs === "number" ? t.blockedMs : 0,
         size: t.size ?? "", clientWeight: typeof t.clientWeight === "number" ? t.clientWeight : 100,
@@ -637,10 +629,7 @@ export class KanbanBoard {
       count.textContent = String(cards.length);
       head.append(pill, count);
       if (c.key === "feito") {
-        // não conta (nem arquiva) entrega em escrow pendente — o servidor também a protege
-        const doneActive = this.allTasks().filter(
-          (t) => t.col === "feito" && !t.archived && !(getFlags().gate && t.delivered && !t.verified),
-        ).length;
+        const doneActive = this.allTasks().filter((t) => t.col === "feito" && !t.archived).length;
         const arch = document.createElement("button");
         arch.className = "kb-arch";
         arch.textContent = `🗄 Arquivar (${doneActive})`;
@@ -743,7 +732,7 @@ export class KanbanBoard {
     }
     if (meta.childElementCount) card.appendChild(meta);
 
-    // F2 — gate de entrega: só em "Feito" e com o flag ligado.
+    // F2 — entrega ao cliente: só em "Feito" e com o flag ligado.
     if (getFlags().gate && t.col === "feito" && !t.archived && (t.delivered || this.canEdit())) {
       card.appendChild(this.buildGateSection(t));
     }
@@ -752,80 +741,46 @@ export class KanbanBoard {
     return card;
   }
 
-  /** Bloco de entrega no rodapé do card de "Feito" (Entregar -> aguardando -> Verificado). */
+  /** Rodapé do card em "Feito": o botão de entregar, ou o selo de entregue com link e Devolver. */
   private buildGateSection(t: TaskView): HTMLDivElement {
     const gate = document.createElement("div");
     gate.className = "kb-gate";
     // os controles de entrega NÃO podem iniciar o drag nem o clique de editar o card
     gate.addEventListener("pointerdown", (e) => e.stopPropagation());
-
-    const proofLink = () => {
-      if (!/^https?:\/\//i.test(t.proof)) return null;
+    const btn = document.createElement("button");
+    if (!t.delivered) {
+      btn.className = "kb-gbtn deliver";
+      btn.textContent = "📤 Entregar ao cliente";
+      btn.onclick = () => this.openDeliverModal(t);
+      gate.appendChild(btn);
+      return gate;
+    }
+    const seal = document.createElement("span");
+    seal.className = "kb-seal ok";
+    seal.textContent = "✅ Entregue";
+    seal.title = `Entregue por ${t.deliveredBy || "alguém do time"}${t.deliverNote ? `: ${t.deliverNote}` : ""}`;
+    gate.appendChild(seal);
+    if (/^https?:\/\//i.test(t.proof)) {
       const a = document.createElement("a");
       a.className = "proof";
       a.href = t.proof;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      a.textContent = "🔗 prova";
-      return a;
-    };
-    const gbtn = (label: string, cls: string, onClick: () => void) => {
-      const b = document.createElement("button");
-      b.className = `kb-gbtn ${cls}`;
-      b.textContent = label;
-      b.onclick = onClick;
-      return b;
-    };
-    const fmtBadge = (fmt: string): HTMLSpanElement | null => {
-      const label =
-        fmt === "print" ? "🖼️ print" : fmt === "none" ? "✋ sem comprovação" : "🔗 drive";
-      const s = document.createElement("span");
-      s.style.cssText = "font-size:11px;color:#6b7280;";
-      s.textContent = label;
-      return s;
-    };
-
-    if (t.verified) {
-      const seal = document.createElement("span");
-      seal.className = "kb-seal ok";
-      // mostra a nota da IA quando ela aprovou (glória pública); senão só "Verificado"
-      seal.textContent = t.aiScore >= 0 ? `✅ Verificado · IA ${t.aiScore}/10` : "✅ Verificado";
-      if (t.aiNote) seal.title = t.aiNote; // justificativa da IA no hover
-      gate.appendChild(seal);
-      const l = proofLink();
-      if (l) gate.appendChild(l);
-    } else if (t.delivered) {
-      const isNone = t.deliveryFormat === "none";
-      const seal = document.createElement("span");
-      seal.className = "kb-seal wait";
-      seal.textContent = isNone ? "⏳ aguardando aprovação do Matheus" : "⏳ aguardando verificação";
-      gate.appendChild(seal);
-      const badge = fmtBadge(t.deliveryFormat);
-      if (badge) gate.appendChild(badge);
-      const l = proofLink(); // só "drive" tem link
-      if (l) gate.appendChild(l);
-      if (isNone) {
-        // entrega sem comprovação: só o aprovador (Matheus) vê o botão; sem approver configurado, qualquer um
-        const ap = getApprover();
-        const me = loadMember()?.memberId ?? "";
-        if (!ap || me === ap) {
-          gate.appendChild(gbtn("✓ Aprovar", "verify", () => this.room.send("task:verify", { id: t.id })));
-        }
-      } else {
-        gate.appendChild(gbtn("✓ Verificar", "verify", () => this.room.send("task:verify", { id: t.id })));
-      }
-      gate.appendChild(gbtn("↩ Devolver", "undo", () => this.room.send("task:undeliver", { id: t.id })));
-      if (t.deliveredBy) {
-        const by = document.createElement("span");
-        by.className = "by";
-        by.textContent = `entregue por ${t.deliveredBy}`;
-        gate.appendChild(by);
-      }
-    } else {
-      gate.appendChild(
-        gbtn("📤 Entregar ao cliente", "deliver", () => this.openDeliverModal(t)),
-      );
+      a.textContent = "🔗 link";
+      gate.appendChild(a);
     }
+    // devolver tira os pontos de quem entregou: pede um segundo clique
+    btn.className = "kb-gbtn undo";
+    btn.textContent = "↩ Devolver";
+    btn.onclick = () => {
+      if (btn.dataset.armed) {
+        this.room.send("task:undeliver", { id: t.id });
+        return;
+      }
+      btn.dataset.armed = "1";
+      btn.textContent = "Devolver mesmo? Tira os pontos";
+    };
+    gate.appendChild(btn);
     return gate;
   }
 
@@ -1231,200 +1186,43 @@ export class KanbanBoard {
     (locked ? cancel : title).focus();
   }
 
-  // ---------- F2: modal de entrega (link de prova + nota) ----------
-
-  /** Comprime uma imagem no navegador (max 1280px, JPEG) antes de mandar pra IA por visão. */
-  private compressImage(file: File): Promise<{ data: string; mediaType: string } | null> {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const img = new Image();
-        img.onload = () => {
-          const max = 1280;
-          let w = img.width;
-          let h = img.height;
-          if (w > max || h > max) {
-            const s = max / Math.max(w, h);
-            w = Math.round(w * s);
-            h = Math.round(h * s);
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return resolve(null);
-          ctx.drawImage(img, 0, 0, w, h);
-          const data = (canvas.toDataURL("image/jpeg", 0.72).split(",")[1] || "");
-          resolve(data ? { data, mediaType: "image/jpeg" } : null);
-        };
-        img.onerror = () => resolve(null);
-        img.src = String(reader.result);
-      };
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(file);
-    });
-  }
+  // ---------- entrega ao cliente: link e nota, os dois opcionais ----------
 
   private openDeliverModal(t: TaskView) {
     this.modalBg.innerHTML = "";
     const m = document.createElement("div");
     m.className = "kb-modal";
-    m.style.overflowY = "auto";
     m.onclick = (e) => e.stopPropagation();
     const h3 = document.createElement("h3");
     h3.textContent = "📤 Entregar ao cliente";
     m.appendChild(h3);
-
-    let format: "drive" | "print" | "none" = "drive";
-    let imageData: { data: string; mediaType: string } | null = null;
-
-    // seletor de formato (3 caminhos combinados com o time)
-    const seg = document.createElement("div");
-    seg.className = "kb-seg";
-    seg.style.margin = "2px 0 10px";
-    const segBtns: Partial<Record<typeof format, HTMLButtonElement>> = {};
-    for (const [f, label] of [
-      ["drive", "🔗 Link do Drive"],
-      ["print", "🖼️ Print"],
-      ["none", "✋ Sem comprovação"],
-    ] as Array<[typeof format, string]>) {
-      const b = document.createElement("button");
-      b.className = "kb-seg-btn";
-      b.textContent = label;
-      b.onclick = () => {
-        format = f;
-        sync();
-      };
-      segBtns[f] = b;
-      seg.appendChild(b);
-    }
-    m.appendChild(seg);
-
-    const hint = document.createElement("div");
-    hint.className = "kb-deliver-hint";
-    m.appendChild(hint);
-
-    const fieldWrap = (label: string, el: HTMLElement) => {
+    const field = (label: string, el: HTMLElement) => {
       const f = document.createElement("div");
       f.className = "kb-field";
       const l = document.createElement("label");
       l.textContent = label;
       f.append(l, el);
-      return f;
+      m.appendChild(f);
     };
-
-    // campo DRIVE (link)
     const proof = document.createElement("input");
     proof.type = "url";
     proof.placeholder = "https://…";
-    proof.value = t.proof || "";
-    const driveField = fieldWrap("Link da prova de entrega", proof);
-
-    // campo PRINT (imagem)
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.accept = "image/*";
-    const preview = document.createElement("img");
-    preview.style.cssText = "max-width:100%;max-height:180px;border-radius:8px;margin-top:6px;display:none;";
-    const imgStatus = document.createElement("div");
-    imgStatus.style.cssText = "font-size:12px;color:#6b7280;margin-top:4px;";
-    const useFile = async (file: File) => {
-      imgStatus.textContent = "processando imagem…";
-      const r = await this.compressImage(file);
-      imageData = r;
-      if (!r) {
-        imgStatus.textContent = "não consegui ler essa imagem — tente outra (PNG/JPG).";
-        preview.style.display = "none";
-        return;
-      }
-      preview.src = `data:${r.mediaType};base64,${r.data}`;
-      preview.style.display = "block";
-      imgStatus.textContent = "imagem pronta ✔ — a IA vai ler o print";
-    };
-    fileInput.onchange = () => {
-      const file = fileInput.files?.[0];
-      if (file) void useFile(file);
-    };
-    // F4: colar print direto com Ctrl+V (sem salvar arquivo). Só age quando a aba Print
-    // está ativa E o clipboard tem imagem — colar TEXTO na nota continua normal.
-    this.deliverPaste = (e: ClipboardEvent) => {
-      if (format !== "print") return;
-      const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith("image/"));
-      const file = item?.getAsFile();
-      if (!file) return;
-      e.preventDefault();
-      void useFile(file);
-    };
-    document.addEventListener("paste", this.deliverPaste);
-    imgStatus.textContent = "dica: dá pra colar o print direto aqui (Ctrl+V)";
-    const printField = document.createElement("div");
-    printField.className = "kb-field";
-    const pl = document.createElement("label");
-    pl.textContent = "Print da entrega (a IA lê a imagem)";
-    printField.append(pl, fileInput, preview, imgStatus);
-
-    // campo NONE (info)
-    const noneInfo = document.createElement("div");
-    noneInfo.style.cssText =
-      "font-size:13px;color:#7c2d12;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:9px 11px;";
-    noneInfo.textContent =
-      "Sem comprovação: a IA não avalia. A entrega fica aguardando a APROVAÇÃO DO MATHEUS pra creditar.";
-
-    m.append(driveField, printField, noneInfo);
-
+    field("Link do que foi entregue (opcional)", proof);
     const note = document.createElement("textarea");
-    note.placeholder = "Nota curta (opcional) — ex: enviei no grupo do cliente às 14h";
-    note.value = t.deliverNote || "";
-    m.appendChild(fieldWrap("Nota", note));
-
+    note.placeholder = "ex.: enviei no grupo do cliente às 14h";
+    field("Nota (opcional)", note);
     const err = document.createElement("div");
     err.className = "kb-err";
     m.appendChild(err);
 
-    const sync = () => {
-      for (const [f, b] of Object.entries(segBtns)) {
-        const active = f === format;
-        b!.style.background = active ? "#2563eb" : "#0f0e16";
-        b!.style.color = active ? "#fff" : "#cfc7b0";
-      }
-      driveField.style.display = format === "drive" ? "" : "none";
-      printField.style.display = format === "print" ? "" : "none";
-      noneInfo.style.display = format === "none" ? "" : "none";
-      hint.textContent =
-        format === "drive"
-          ? "Cole o link (Drive, post publicado, ID de envio). A IA confia no link + sua descrição."
-          : format === "print"
-            ? "Anexe um print do trabalho — a IA LÊ a imagem e dá a nota."
-            : "Sem comprovação — vai pra aprovação do Matheus.";
-      err.textContent = "";
-    };
-    sync();
-
     const send = () => {
-      err.textContent = "";
-      if (format === "drive") {
-        const link = proof.value.trim();
-        if (!/^https?:\/\/\S+/i.test(link)) {
-          err.textContent = "Cole um link válido (começa com http:// ou https://).";
-          proof.focus();
-          return;
-        }
-        this.room.send("task:deliver", { id: t.id, format: "drive", proof: link, note: note.value.trim() });
-      } else if (format === "print") {
-        if (!imageData) {
-          err.textContent = "Anexe um print da entrega.";
-          return;
-        }
-        this.room.send("task:deliver", {
-          id: t.id,
-          format: "print",
-          image: imageData.data,
-          imageType: imageData.mediaType,
-          note: note.value.trim(),
-        });
-      } else {
-        this.room.send("task:deliver", { id: t.id, format: "none", note: note.value.trim() });
+      const link = proof.value.trim();
+      if (link && !/^https?:\/\/\S+$/i.test(link)) {
+        err.textContent = "O link precisa começar com http:// ou https://. Se não tiver, deixe em branco.";
+        proof.focus();
+        return;
       }
+      this.room.send("task:deliver", { id: t.id, proof: link, note: note.value.trim() });
       this.closeModal();
     };
     proof.addEventListener("keydown", (e) => {
@@ -1694,16 +1492,10 @@ export class KanbanBoard {
   private closeModal() {
     this.modalBg.classList.remove("open");
     this.modalBg.innerHTML = "";
-    // F4: remove o listener de colar print (se o modal de entrega estava aberto)
-    if (this.deliverPaste) {
-      document.removeEventListener("paste", this.deliverPaste);
-      this.deliverPaste = undefined;
-    }
   }
 
   destroy() {
     this.daily.setVisible(false);
-    this.closeModal(); // remove também o listener de paste do F4 (destruição no reconnect)
     document.removeEventListener("keydown", this.onKeydown);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
