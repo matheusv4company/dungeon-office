@@ -201,8 +201,7 @@ gameServer.define("office", OfficeRoom);
 async function start(): Promise<void> {
   dailyBackup(); // ANTES de qualquer migração mexer nos arquivos
   setInterval(dailyBackup, 60 * 60_000).unref();
-  const board = await loadBoard();
-  migrateAccess([...board.members.map((m) => m.name), ...board.tasks.map((t) => t.assignee)]);
+  migrateAccess();
   await gameServer.listen(port);
 }
 

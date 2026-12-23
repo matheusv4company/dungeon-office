@@ -65,6 +65,11 @@ function injectStyles() {
 .kb-toolbar input[type=search],.kb-toolbar select{font:12px system-ui;padding:6px 8px;border-radius:7px;
   border:1px solid #3a3550;background:#0f0e16;color:#e8e0c8;outline:none;}
 .kb-toolbar label{display:flex;align-items:center;gap:5px;color:#cfc7b0;cursor:pointer;user-select:none;}
+/* convidado: vê tudo, sem os controles que alteram o quadro */
+.kb-guest{display:none;background:#4a3a16;color:#ffe9b0;font:13px system-ui;padding:8px 16px;}
+.kb-overlay.guest .kb-guest{display:block;}
+.kb-overlay.guest :is(.kb-edit,.kb-add,.kb-arch,.kb-gbtn,.dy-nav,.dy-head .dy-end,.dy-acts,.dy-add,.dy-warn){display:none;}
+.kb-overlay.guest .dy-ring button{pointer-events:none;}
 .kb-board{flex:1;display:flex;gap:12px;overflow-x:auto;padding:14px;align-items:flex-start;background:#11101a;}
 .kb-col{flex:0 0 270px;display:flex;flex-direction:column;max-height:100%;background:#f4f5f7;
   border-radius:10px;padding:8px;}
@@ -168,6 +173,7 @@ export class KanbanBoard {
   private accessBtn!: HTMLButtonElement; // só pra quem aprova
   private dailyBtn!: HTMLButtonElement;
   private toolbar!: HTMLDivElement;
+  private guestBar = document.createElement("div");
   private daily: DailyView;
   private dailyMode = false; // mostrando a daily no lugar do quadro
   private batch: BatchPanel;
@@ -198,7 +204,8 @@ export class KanbanBoard {
     this.overlay = document.createElement("div");
     this.overlay.className = "kb-overlay";
     this.toolbar = this.buildToolbar();
-    this.overlay.append(this.buildTop(), this.toolbar);
+    this.guestBar.className = "kb-guest";
+    this.overlay.append(this.buildTop(), this.guestBar, this.toolbar);
 
     this.boardEl = document.createElement("div");
     this.boardEl.className = "kb-board";
@@ -210,6 +217,7 @@ export class KanbanBoard {
       color: (field, name) => this.baseFor(field, name),
       ask: (message) => this.askText(message),
       edit: (t) => this.openEditor(t, t.col),
+      canEdit: () => this.canEdit(),
       exit: () => this.showDaily(false),
     });
     this.overlay.appendChild(this.daily.el);
@@ -223,7 +231,7 @@ export class KanbanBoard {
     document.body.appendChild(this.modalBg);
 
     document.addEventListener("keydown", this.onKeydown);
-    this.syncDailyBtn();
+    this.syncGuest();
 
     room.onMessage("access:list", (m: { list?: AccessEntry[] }) => {
       const list = Array.isArray(m?.list) ? m.list : [];
@@ -258,6 +266,10 @@ export class KanbanBoard {
       else this.scheduleRender();
     });
     for (const f of ["dailyWho", "dailyAt"]) st.listen(f, () => this.scheduleRender());
+    // liberaram (ou cortaram) o meu acesso com o escritório aberto
+    st.players.onAdd((p: unknown, sid: string) => {
+      if (sid === room.sessionId) this.$(p).listen("memberId", () => this.syncGuest());
+    });
 
     // sincronizacao ao vivo
     const tasks = this.$(room.state).tasks;
@@ -276,6 +288,22 @@ export class KanbanBoard {
       reg.onChange?.(() => this.scheduleRender());
       reg.onRemove(listChanged);
     }
+  }
+
+  /** Só membro mexe; convidado (ou login ainda não liberado) olha. O servidor confere de novo. */
+  private canEdit(): boolean {
+    // o gestor nasce antes de o estado da sala chegar: até lá, players não existe
+    const { players } = this.room.state as unknown as { players?: Map<string, { memberId?: string }> };
+    return !getFlags().login || !!players?.get(this.room.sessionId)?.memberId;
+  }
+
+  private syncGuest() {
+    this.overlay.classList.toggle("guest", !this.canEdit());
+    this.guestBar.textContent = loadMember()
+      ? "👀 Só leitura: seu acesso ainda não foi liberado. Quando for, dá pra mexer sem recarregar."
+      : "👀 Só leitura: convidado vê o gestor, mas não mexe. Pra mexer, recarregue a página e entre com nome e PIN.";
+    this.syncDailyBtn();
+    this.scheduleRender();
   }
 
   private buildTop(): HTMLDivElement {
@@ -312,11 +340,11 @@ export class KanbanBoard {
     const sp = document.createElement("div");
     sp.className = "sp";
     const cli = document.createElement("button");
-    cli.className = "kb-btn ghost";
+    cli.className = "kb-btn ghost kb-edit";
     cli.textContent = "👥 Clientes";
     cli.onclick = () => this.openRegistry("client");
     const mem = document.createElement("button");
-    mem.className = "kb-btn ghost";
+    mem.className = "kb-btn ghost kb-edit";
     mem.textContent = "🧑‍🤝‍🧑 Membros";
     mem.onclick = () => this.openRegistry("member");
     this.accessBtn = document.createElement("button");
@@ -352,6 +380,7 @@ export class KanbanBoard {
       : this.daily?.running()
         ? "☀️ Voltar pra daily"
         : "☀️ Começar daily";
+    this.dailyBtn.classList.toggle("kb-edit", !this.dailyMode && !this.daily?.running()); // começar é de membro
   }
 
   private buildToolbar(): HTMLDivElement {
@@ -393,7 +422,7 @@ export class KanbanBoard {
     };
     arch.append(archCb, document.createTextNode("ver arquivados"));
     const many = document.createElement("button");
-    many.className = "kb-btn stream";
+    many.className = "kb-btn stream kb-edit";
     many.style.marginLeft = "auto";
     many.textContent = "➕ Várias tarefas";
     many.title = "Criar em lote, usar modelos e ver as que se repetem";
@@ -715,7 +744,7 @@ export class KanbanBoard {
     if (meta.childElementCount) card.appendChild(meta);
 
     // F2 — gate de entrega: só em "Feito" e com o flag ligado.
-    if (getFlags().gate && t.col === "feito" && !t.archived) {
+    if (getFlags().gate && t.col === "feito" && !t.archived && (t.delivered || this.canEdit())) {
       card.appendChild(this.buildGateSection(t));
     }
 
@@ -824,7 +853,7 @@ export class KanbanBoard {
 
   private onPointerMove = (e: PointerEvent) => {
     const d = this.drag;
-    if (!d || e.pointerId !== d.pointerId) return;
+    if (!d || e.pointerId !== d.pointerId || !this.canEdit()) return;
     const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
     if (!d.moved && Math.hypot(dx, dy) < 6) return; // ainda e clique
@@ -1075,12 +1104,13 @@ export class KanbanBoard {
 
   private openEditor(task: TaskView | null, col: string) {
     const editing = !!task;
+    const locked = !this.canEdit();
     this.modalBg.innerHTML = "";
     const m = document.createElement("div");
     m.className = "kb-modal";
     m.onclick = (e) => e.stopPropagation();
     const h3 = document.createElement("h3");
-    h3.textContent = editing ? "Editar tarefa" : "Nova tarefa";
+    h3.textContent = locked ? "Tarefa (só leitura)" : editing ? "Editar tarefa" : "Nova tarefa";
     m.appendChild(h3);
 
     const mk = (label: string, el: HTMLElement) => {
@@ -1135,7 +1165,7 @@ export class KanbanBoard {
 
     const actions = document.createElement("div");
     actions.className = "kb-modal-actions";
-    if (editing) {
+    if (editing && !locked) {
       let armed = false;
       const del = document.createElement("button");
       del.className = "kb-btn del";
@@ -1163,9 +1193,10 @@ export class KanbanBoard {
     }
     const cancel = document.createElement("button");
     cancel.className = "kb-btn close";
-    cancel.textContent = "Cancelar";
+    cancel.textContent = locked ? "Fechar" : "Cancelar";
     cancel.onclick = () => this.closeModal();
     const save = document.createElement("button");
+    save.hidden = locked;
     save.className = "kb-btn stream";
     save.textContent = "Salvar";
     save.onclick = () => {
@@ -1189,11 +1220,15 @@ export class KanbanBoard {
       }
       this.closeModal();
     };
+    if (locked) {
+      for (const e of m.querySelectorAll<HTMLInputElement>("input,textarea,select,.kb-chip")) e.disabled = true;
+      m.querySelectorAll(".kb-chip.add").forEach((e) => e.remove());
+    }
     actions.append(cancel, save);
     m.appendChild(actions);
     this.modalBg.appendChild(m);
     this.modalBg.classList.add("open");
-    title.focus();
+    (locked ? cancel : title).focus();
   }
 
   // ---------- F2: modal de entrega (link de prova + nota) ----------
@@ -1431,7 +1466,7 @@ export class KanbanBoard {
     const hint = document.createElement("div");
     hint.style.cssText = "font-size:12px;color:#6b7280;";
     hint.textContent =
-      "Só quem está liberado abre a Central de Senhas e ganha pontos. Os outros entram como convidados.";
+      "Só quem está liberado mexe no gestor, abre a Central de Senhas e ganha pontos. Os outros entram como convidados: veem o quadro, mas não alteram nada.";
     const list = document.createElement("div");
     list.dataset.access = "";
     list.textContent = "carregando…";

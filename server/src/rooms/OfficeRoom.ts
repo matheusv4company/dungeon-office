@@ -295,7 +295,13 @@ export class OfficeRoom extends Room<OfficeState> {
 
     // ---------- gestor de tarefas (kanban) ----------
 
-    this.onMessage(
+    /** Mensagem que altera o quadro: convidado não passa. */
+    const edit = <M>(type: string, run: (client: Client, msg: M) => void) =>
+      this.onMessage(type, (client, msg: M) => {
+        if (this.canEdit(client)) run(client, msg);
+      });
+
+    edit(
       "task:create",
       (
         client,
@@ -318,13 +324,13 @@ export class OfficeRoom extends Room<OfficeState> {
         t.unit = UNITS.has(String(msg?.unit)) ? String(msg.unit) : "";
         t.size = SIZES.has(String(msg?.size)) ? String(msg.size) : "";
         t.clientWeight = WEIGHTS.has(Number(msg?.clientWeight)) ? Number(msg.clientWeight) : 100;
-        if (msg?.repeat) this.setRepeat(client, t, String(msg.repeat));
+        if (msg?.repeat) this.setRepeat(t, String(msg.repeat));
         this.notifyAssigned(client, [t]);
         this.persistBoard();
       },
     );
 
-    this.onMessage(
+    edit(
       "task:update",
       (
         client,
@@ -377,12 +383,12 @@ export class OfficeRoom extends Room<OfficeState> {
           });
           t.order = maxOrder + 1;
         }
-        if (typeof msg.repeat === "string") this.setRepeat(client, t, msg.repeat);
+        if (typeof msg.repeat === "string") this.setRepeat(t, msg.repeat);
         this.persistBoard();
       },
     );
 
-    this.onMessage("task:move", (_c, msg: { id?: string; col?: string; order?: number }) => {
+    edit("task:move", (_c, msg: { id?: string; col?: string; order?: number }) => {
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t) return;
       if (COLS.has(String(msg?.col))) {
@@ -393,7 +399,7 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
     });
 
-    this.onMessage("task:delete", (_c, msg: { id?: string }) => {
+    edit("task:delete", (_c, msg: { id?: string }) => {
       const id = String(msg?.id ?? "");
       if (this.state.tasks.has(id)) {
         this.state.tasks.delete(id);
@@ -403,7 +409,7 @@ export class OfficeRoom extends Room<OfficeState> {
 
     // F6 (V2): duplicar card — clona o CONTEÚDO e reseta todo o ESTADO (a cópia nunca
     // herda entrega/verificação/PE — senão duplicar viraria jeito de forjar crédito).
-    this.onMessage("task:duplicate", (_c, msg: { id?: string }) => {
+    edit("task:duplicate", (_c, msg: { id?: string }) => {
       const src = this.state.tasks.get(String(msg?.id ?? ""));
       if (!src) return;
       const t = new Task();
@@ -437,7 +443,7 @@ export class OfficeRoom extends Room<OfficeState> {
 
     // Entregar ao cliente: exige prova (link). Carimba deliveredAt no SERVIDOR (anti-forja).
     // Fica "aguardando verificacao" — nenhum ponto e creditado aqui (escrow).
-    this.onMessage(
+    edit(
       "task:deliver",
       (
         client,
@@ -477,7 +483,7 @@ export class OfficeRoom extends Room<OfficeState> {
     // Verificar (sign-off): libera o selo verde + carimba QUEM verificou (anti-forja simetrico;
     // base pro F6 sinalizar conluio). F2 nao credita ponto (isso e F6). O design permite o dono da
     // conta assinar a propria entrega, entao NAO bloqueio self-verify aqui — o carimbo fica de registro.
-    this.onMessage("task:verify", (client, msg: { id?: string }) => {
+    edit("task:verify", (client, msg: { id?: string }) => {
       if (!getFlags().gate) return;
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t || !t.delivered) return; // so verifica o que foi entregue
@@ -487,7 +493,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // Aprova de uma vez tudo que espera aprovação (daily).
-    this.onMessage("task:verifyAll", (client) => {
+    edit("task:verifyAll", (client) => {
       if (!getFlags().gate) return;
       let n = 0;
       this.state.tasks.forEach((t) => {
@@ -500,7 +506,7 @@ export class OfficeRoom extends Room<OfficeState> {
 
     // Um clique na daily: "done" (feita + entregue sem comprovação; aprovada junto se quem clicou
     // aprova), "tomorrow" (próximo dia útil), "today", "block" (com motivo) e "unblock".
-    this.onMessage("task:quick", (client, msg: { id?: string; action?: string; reason?: string }) => {
+    edit("task:quick", (client, msg: { id?: string; action?: string; reason?: string }) => {
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t || t.archived) return;
       const go = (col: string) => {
@@ -542,7 +548,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // ---------- várias de uma vez, modelos e repetições ----------
-    this.onMessage("task:createMany", (client, msg: { items?: NewTask[] }) => {
+    edit("task:createMany", (client, msg: { items?: NewTask[] }) => {
       const items = (Array.isArray(msg?.items) ? msg.items : []).slice(0, MAX_BATCH);
       const made: Task[] = [];
       for (const it of items) {
@@ -550,7 +556,7 @@ export class OfficeRoom extends Room<OfficeState> {
         if (!title) continue;
         const { desc, assignee, client: who, due } = it; // só estes: o resto vem do navegador
         const t = this.addTask({ title, desc, assignee, client: who, due });
-        if (it.repeat) this.setRepeat(client, t, String(it.repeat));
+        if (it.repeat) this.setRepeat(t, String(it.repeat));
         made.push(t);
       }
       if (!made.length) return;
@@ -558,8 +564,7 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
     });
     this.onMessage("plan:get", (client) => this.sendPlan(client));
-    this.onMessage("template:save", (client, msg: { id?: string; name?: string; text?: string }) => {
-      if (!this.canEditPlan(client)) return;
+    edit("template:save", (_c, msg: { id?: string; name?: string; text?: string }) => {
       const name = String(msg?.name ?? "").trim().slice(0, 60);
       const text = String(msg?.text ?? "").trim().slice(0, 4000);
       if (!name || !text) return;
@@ -569,17 +574,16 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
       this.sendPlan();
     });
-    this.onMessage("template:delete", (client, msg: { id?: string }) => {
-      if (!this.canEditPlan(client)) return;
+    edit("template:delete", (_c, msg: { id?: string }) => {
       this.templates = this.templates.filter((t) => t.id !== msg?.id);
       this.persistBoard();
       this.sendPlan();
     });
-    this.onMessage(
+    edit(
       "recurring:set",
-      (client, msg: { id?: string; assignee?: string; client?: string; repeat?: string; paused?: boolean }) => {
+      (_c, msg: { id?: string; assignee?: string; client?: string; repeat?: string; paused?: boolean }) => {
         const r = this.recurring.find((x) => x.id === msg?.id);
-        if (!r || !this.canEditPlan(client)) return;
+        if (!r) return;
         if (typeof msg.assignee === "string") r.assignee = msg.assignee.slice(0, 60);
         if (typeof msg.client === "string") r.client = msg.client.slice(0, 60);
         const revived = msg.paused === false && r.paused;
@@ -594,8 +598,7 @@ export class OfficeRoom extends Room<OfficeState> {
         this.sendPlan();
       },
     );
-    this.onMessage("recurring:delete", (client, msg: { id?: string }) => {
-      if (!this.canEditPlan(client)) return;
+    edit("recurring:delete", (_c, msg: { id?: string }) => {
       this.recurring = this.recurring.filter((x) => x.id !== msg?.id);
       this.persistBoard();
       this.sendPlan();
@@ -608,13 +611,9 @@ export class OfficeRoom extends Room<OfficeState> {
     }, 5 * 60_000);
 
     // ---------- daily ----------
-    this.onMessage("daily:start", (client, msg: { order?: unknown }) => {
+    edit("daily:start", (client, msg: { order?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p?.memberId) {
-        client.send("board:error", { reason: "Só quem entrou com nome e PIN pode começar a daily." });
-        return;
-      }
-      if (this.state.dailyStart) return; // já tem uma rolando: quem clicou só passa a acompanhar
+      if (!p || this.state.dailyStart) return; // já tem uma rolando: quem clicou só passa a acompanhar
       const asked = Array.isArray(msg?.order) ? msg.order.map(String) : [];
       const order = [...new Set(asked)].filter((n) => n === NOBODY || this.state.memberColors.has(n));
       if (!order.length) order.push(...this.state.memberColors.keys());
@@ -634,23 +633,20 @@ export class OfficeRoom extends Room<OfficeState> {
       this.state.dailyStart = now; // por último: é o que liga a tela da daily nos clientes
       this.broadcast("daily:started", { by: p.name }, { except: client });
     });
-    this.onMessage("daily:go", (client, msg: { who?: string }) => {
+    edit("daily:go", (_c, msg: { who?: string }) => {
       const who = String(msg?.who ?? "");
-      if (!this.state.players.get(client.sessionId)?.memberId) return;
       if (!this.state.dailyStart || who === this.state.dailyWho) return;
       if (!this.state.dailyOrder.split("\n").includes(who)) return;
       this.state.dailyWho = who;
       this.state.dailyAt = Date.now();
     });
-    this.onMessage("daily:end", (client) => {
-      if (this.state.players.get(client.sessionId)?.memberId) this.endDaily();
-    });
+    edit("daily:end", () => this.endDaily());
     this.clock.setInterval(() => {
       if (this.state.dailyStart && Date.now() - this.state.dailyStart > DAILY_MAX_MS) this.endDaily();
     }, 60_000);
 
     // Devolver: reverte a entrega (correcao de engano ou retrabalho pedido).
-    this.onMessage("task:undeliver", (_c, msg: { id?: string }) => {
+    edit("task:undeliver", (_c, msg: { id?: string }) => {
       if (!getFlags().gate) return;
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t) return;
@@ -659,7 +655,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // F4: motivo curto do "Travado" — pausa o relogio de atraso (o chip some). So vale em travado.
-    this.onMessage("task:block", (_c, msg: { id?: string; reason?: string }) => {
+    edit("task:block", (_c, msg: { id?: string; reason?: string }) => {
       if (!getFlags().overdue) return;
       const t = this.state.tasks.get(String(msg?.id ?? ""));
       if (!t || t.col !== "travado") return;
@@ -668,7 +664,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // arquiva todos os cards em "Feito" (somem do board, mas ficam no historico)
-    this.onMessage("board:archiveDone", () => {
+    edit("board:archiveDone", () => {
       const gateOn = getFlags().gate;
       let changed = false;
       this.state.tasks.forEach((t) => {
@@ -683,7 +679,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // define a cor (hex) de um cliente; cor vazia remove o override (volta pra auto)
-    this.onMessage("client:setColor", (_c, msg: { name?: string; color?: string }) => {
+    edit("client:setColor", (_c, msg: { name?: string; color?: string }) => {
       const name = String(msg?.name ?? "").trim().slice(0, 60);
       if (!name) return;
       const color = String(msg?.color ?? "").trim().slice(0, 9);
@@ -695,7 +691,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // renomeia um cliente em TODOS os cards + no registro de cores
-    this.onMessage("client:rename", (_c, msg: { from?: string; to?: string }) => {
+    edit("client:rename", (_c, msg: { from?: string; to?: string }) => {
       const from = String(msg?.from ?? "").trim();
       const to = String(msg?.to ?? "").trim().slice(0, 60);
       if (!from || !to || from === to) return;
@@ -713,7 +709,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // define a cor (hex) de um membro do time; vazio remove (volta pra auto)
-    this.onMessage("member:setColor", (_c, msg: { name?: string; color?: string }) => {
+    edit("member:setColor", (_c, msg: { name?: string; color?: string }) => {
       const name = String(msg?.name ?? "").trim().slice(0, 60);
       if (!name) return;
       const color = String(msg?.color ?? "").trim().slice(0, 9);
@@ -725,7 +721,7 @@ export class OfficeRoom extends Room<OfficeState> {
     });
 
     // renomeia um membro em TODOS os cards + no registro de cores
-    this.onMessage("member:rename", (_c, msg: { from?: string; to?: string }) => {
+    edit("member:rename", (_c, msg: { from?: string; to?: string }) => {
       const from = String(msg?.from ?? "").trim();
       const to = String(msg?.to ?? "").trim().slice(0, 60);
       if (!from || !to || from === to) return;
@@ -742,8 +738,8 @@ export class OfficeRoom extends Room<OfficeState> {
       this.persistBoard();
     });
 
-    this.onMessage("client:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "client", msg));
-    this.onMessage("member:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "assignee", msg));
+    edit("client:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "client", msg));
+    edit("member:remove", (client, msg: RemoveMsg) => this.removeFromRegistry(client, "assignee", msg));
 
     // "stream" do board: marca/desmarca — quem estiver perto ve/edita junto.
     this.onMessage("board:stream", (client, msg: { on?: boolean }) => {
@@ -1453,17 +1449,22 @@ export class OfficeRoom extends Room<OfficeState> {
     }
   }
 
-  /** Modelos e repetições valem pro time todo: convidado sem PIN não mexe. */
-  private canEditPlan(client: Client): boolean {
+  /** Só membro mexe no gestor; convidado (ou login ainda não liberado) vê tudo, sem alterar. */
+  private canEdit(client: Client): boolean {
     if (this.state.players.get(client.sessionId)?.memberId) return true;
-    client.send("board:error", { reason: "Só quem entrou com nome e PIN pode mexer em modelos e repetições." });
+    if (!getFlags().login) return true; // sem tela de login ninguém tem como virar membro
+    client.send("board:error", {
+      reason: this.loginOf.has(client.sessionId)
+        ? "Seu acesso não está liberado: dá pra ver o gestor, mas não mexer."
+        : "Convidado só vê o gestor. Pra mexer, entre com nome e PIN.",
+    });
     return false;
   }
 
   /** Liga, troca ou desliga ("") a repetição de um card. Este card vale como a vez atual. */
-  private setRepeat(client: Client, t: Task, repeat: string) {
+  private setRepeat(t: Task, repeat: string) {
     const rule = this.recurring.find((r) => r.id === t.recurId);
-    if (repeat === (rule?.repeat ?? "") || (repeat && !validRepeat(repeat)) || !this.canEditPlan(client)) return;
+    if (repeat === (rule?.repeat ?? "") || (repeat && !validRepeat(repeat))) return;
     const today = todayBR();
     const lastRun = t.due > today ? t.due : today;
     if (!repeat) {
@@ -1539,10 +1540,6 @@ export class OfficeRoom extends Room<OfficeState> {
    * nunca mudam (historico e pontuacao). Nao mexe no login nem no progresso da pessoa.
    */
   private removeFromRegistry(client: Client, field: "client" | "assignee", msg: RemoveMsg) {
-    if (!this.state.players.get(client.sessionId)?.memberId) {
-      client.send("board:error", { reason: "Só quem entrou com nome e PIN pode remover." });
-      return;
-    }
     const map = field === "client" ? this.state.clientColors : this.state.memberColors;
     const name = String(msg?.name ?? "");
     if (!map.has(name)) return;

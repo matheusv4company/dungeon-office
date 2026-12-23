@@ -21,6 +21,7 @@ export type DailyHost = {
   color(field: "client" | "assignee", name: string): string;
   ask(message: string): Promise<string | null>;
   edit(t: TaskView): void;
+  canEdit(): boolean;
   /** voltar pro quadro */
   exit(): void;
 };
@@ -199,7 +200,7 @@ export class DailyView {
   private step(d: number): void {
     const o = this.order();
     const who = o[o.indexOf(this.st.dailyWho) + d];
-    if (this.running() && who) this.room.send("daily:go", { who });
+    if (this.running() && who && this.host.canEdit()) this.room.send("daily:go", { who });
   }
 
   private tick(): void {

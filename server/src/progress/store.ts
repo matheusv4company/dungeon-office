@@ -227,25 +227,13 @@ function firstAccess(memberId: string): Access {
   return Object.values(load().members).some((m) => m.access === "ok") ? "pending" : "ok";
 }
 
-/**
- * Contas criadas antes da liberação existir: fica liberado quem é do time (aprovador, está na
- * lista ou já foi responsável no gestor, ou já entregou algo); o resto vira pedido.
- */
-export function migrateAccess(teamNames: string[]): void {
-  const team = new Set(teamNames.map(normId).filter(Boolean));
-  let changed = 0;
-  for (const m of Object.values(load().members)) {
-    if (m.access) continue;
-    m.access = m.memberId === approverId() || team.has(m.memberId) || m.delivered > 0 ? "ok" : "pending";
-    changed++;
-  }
-  if (!changed) return;
+/** Contas criadas antes da liberação existir continuam valendo. Só conta NOVA nasce pendente. */
+export function migrateAccess(): void {
+  const old = Object.values(load().members).filter((m) => !m.access);
+  if (!old.length) return;
+  for (const m of old) m.access = "ok";
   writeNow();
-  const all = Object.values(load().members);
-  console.log(
-    `[acesso] ${changed} contas classificadas: ${all.filter((m) => m.access === "ok").length} liberadas, ` +
-      `${all.filter((m) => m.access === "pending").length} aguardando aprovação`,
-  );
+  console.log(`[acesso] ${old.length} contas que já existiam seguem liberadas`);
 }
 
 export type AccessEntry = {
