@@ -1,3 +1,5 @@
+import { todayBR } from "../util/dates";
+
 // Feature flags da gamificacao — lidas do ambiente, DEFAULT LIGADO quando a var nao existe.
 // Cada feature so age (no servidor E no cliente) se o flag estiver on; o cliente le os
 // flags do endpoint GET /config no boot. Assim o dono desliga qualquer coisa setando
@@ -20,8 +22,10 @@ export type GamifFlags = {
   shareAudio: boolean; // F3 V2 — compartilhamento de tela com AUDIO (aba/sistema)
   emotes: boolean; // F7 V2 — emoji flutuante em cima do personagem
   meetingScribe: boolean; // F8 V2 - transcricao/ata automatica das reunioes
-  xmas: boolean; // tema de Natal (arte dos 3 andares + enfeites no mapa)
+  theme: Theme; // enfeite da época (arte dos 3 andares + objetos no mapa)
 };
+
+export type Theme = "" | "natal" | "anonovo";
 
 // Desliga com "0", "false", "off" ou "no" (qualquer caixa); qualquer outro valor —
 // inclusive a var ausente — deixa ligado. Tolerante de proposito: o dono seta isso na
@@ -34,21 +38,15 @@ function ligado(nome: string): boolean {
 }
 
 /**
- * Tema de Natal: sem a var XMAS definida, liga SOZINHO na temporada (1/dez a 6/jan no
- * fuso do time) e se apaga sozinho depois — ninguem precisa lembrar de desligar em
- * janeiro, e em dezembro do ano que vem ele volta por conta propria.
- * XMAS=1 forca ligado fora de epoca; XMAS=0 forca desligado mesmo em dezembro.
+ * Enfeite da época, que troca sozinho pela data no fuso do time: Natal de 1 a 24/dez, Ano Novo de
+ * 25/dez a 6/jan, nada no resto do ano. TEMA=natal ou TEMA=anonovo força um deles; TEMA=0 tira.
  */
-export function natalNaTemporada(agora: Date = new Date()): boolean {
-  const [mes, dia] = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Sao_Paulo",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(agora)
-    .split("-")
-    .map(Number);
-  return mes === 12 || (mes === 1 && dia <= 6); // ate o Dia de Reis
+export function currentTheme(today = todayBR()): Theme {
+  const forced = process.env.TEMA?.trim().toLowerCase();
+  if (forced) return forced === "natal" || forced === "anonovo" ? forced : "";
+  const md = today.slice(5);
+  if (md >= "12-25" || md <= "01-06") return "anonovo";
+  return md >= "12-01" ? "natal" : "";
 }
 
 /** Le os flags do ambiente. GAMIF_ALL desligado e o kill switch mestre (desliga tudo). */
@@ -73,7 +71,6 @@ export function getFlags(): GamifFlags {
     shareAudio: ligado("SHARE_AUDIO"),
     emotes: ligado("EMOTES"),
     meetingScribe: ligado("MEETING_SCRIBE"),
-    // sazonal, NAO gated pelo GAMIF_ALL: sem a var, quem decide e o calendario
-    xmas: process.env.XMAS == null ? natalNaTemporada() : ligado("XMAS"),
+    theme: currentTheme(), // sazonal, NAO gated pelo GAMIF_ALL
   };
 }

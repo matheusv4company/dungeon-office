@@ -399,10 +399,10 @@ export class OfficeScene extends Phaser.Scene {
     this.makeLightTexture("lightSmall", 190);
     this.buildFloorInto(0, () => {
       if (this.paintedMap) {
-        this.add.image(0, 0, this.txNatal("painted_beach")).setOrigin(0, 0).setDepth(0);
+        this.add.image(0, 0, this.themed("painted_beach")).setOrigin(0, 0).setDepth(0);
         // copa das palmeiras por CIMA do personagem (depth 9000 > jogador, < UI 10000):
         // o tronco tem colisão; a copa não, e o personagem some atrás das folhas.
-        this.add.image(0, 0, this.txNatal("painted_canopy")).setOrigin(0, 0).setDepth(9000);
+        this.add.image(0, 0, this.themed("painted_canopy")).setOrigin(0, 0).setDepth(9000);
         this.addStaircase(16, 14, false, "▼ Escritório", 16, 23); // chega no piso, abaixo da parede norte
       } else {
         this.add.tileSprite(0, 0, W, OY * T, "sand1").setOrigin(0).setDepth(0);
@@ -412,7 +412,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.buildFloorInto(1, () => {
       if (this.paintedMap) {
-        this.add.image(0, OY * T, this.txNatal("painted_office")).setOrigin(0, 0).setDepth(0);
+        this.add.image(0, OY * T, this.themed("painted_office")).setOrigin(0, 0).setDepth(0);
         this.addStaircase(16, OY + 5, true, "▲ Praia", 16, 13); // sobe pra praia (dentro da sala, longe da parede)
         this.addStaircase(16, OY + 17, false, "▼ Cripta", 16, 42); // desce pra cripta
         // As paredes das 3 salas de reunião (com porta) já vêm na colisão detectada por pixel
@@ -429,7 +429,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.buildFloorInto(2, () => {
       if (this.paintedMap) {
-        this.add.image(0, CRYPT_Y0 * T, this.txNatal("painted_crypt")).setOrigin(0, 0).setDepth(0);
+        this.add.image(0, CRYPT_Y0 * T, this.themed("painted_crypt")).setOrigin(0, 0).setDepth(0);
         this.addStaircase(16, CRYPT_Y0 + 2, true, "▲ Escritório", 16, 32); // sobe pro escritório
       } else {
         this.add.tileSprite(0, CRYPT_Y0 * T, W, (ROWS - CRYPT_Y0) * T, "crypt0").setOrigin(0).setDepth(0);
@@ -443,8 +443,8 @@ export class OfficeScene extends Phaser.Scene {
       }
     });
 
-    // enfeites de Natal: ANTES do collider abaixo, que fotografa this.obstacles
-    this.buildXmasProps();
+    // enfeites da época: ANTES do collider abaixo, que fotografa this.obstacles
+    this.buildThemeProps();
 
     // ---- player ----
     ensureCharAnims(this, this.charIndex);
@@ -2888,77 +2888,106 @@ export class OfficeScene extends Phaser.Scene {
     }
   }
 
-  /** Coloca um sprite DCSS (monstro/altar) num tile, com leve flutuacao opcional. */
-  /**
-   * Textura do andar respeitando o tema de Natal. Cai na versao normal quando a flag
-   * esta off OU quando o asset natalino nao carregou (rede falhou no boot) — o
-   * escritorio nunca abre sem chao por causa de enfeite.
-   */
-  private txNatal(base: string): string {
-    const alt = base + "_xmas";
-    return getFlags().xmas && this.textures.exists(alt) ? alt : base;
+  /** Textura do andar na versão da época. Sem tema, ou se a arte não baixou, é a de sempre. */
+  private themed(base: string): string {
+    const alt = `${base}_${getFlags().theme}`;
+    return this.textures.exists(alt) ? alt : base;
   }
 
   /**
-   * Enfeites de Natal que sao OBJETOS do mundo, nao parte do fundo pintado: ficam no
-   * y-sort (voce passa atras deles) e tem colisao no pe, entao ninguem atravessa o
-   * Papai Noel como se fosse tapete. Posicoes escolhidas em cima do mapa de colisao
-   * (COLLISION) — todas em chao livre, sem fechar passagem.
+   * Enfeites da época que são OBJETOS do mundo, não parte do fundo pintado: ficam no y-sort (você
+   * passa atrás deles) e têm colisão no pé, então ninguém atravessa o Papai Noel como se fosse
+   * tapete. Posições escolhidas em cima do mapa de colisão (COLLISION): chão livre, sem fechar
+   * passagem.
    */
-  private buildXmasProps() {
-    if (!getFlags().xmas) return;
-    // PRAIA: o trenó estacionado na neve, as renas atreladas à frente e o Papai Noel ao lado
-    this.addXmasProp("xmas_treno", 15.5, 10, 96, 26);
-    this.addXmasProp("xmas_rena", 18.3, 10, 30, 14, 0);
-    this.addXmasProp("xmas_rena", 20.0, 10, 30, 14, 600);
-    this.addXmasProp("xmas_noel", 12.8, 10, 24, 16, 1100);
-    // ESCRITÓRIO: a árvore no salão aberto, fora das salas de reunião (sala azul só
-    // começa na linha 30) e longe das portas
-    this.addXmasProp("xmas_arvore", 6, 27, 38, 18);
-    this.addXmasLuz(6, 27);
-    // CRIPTA: o Grinch espiando a montanha de presentes
-    this.addXmasProp("xmas_grinch", 23, 52, 28, 16, 300);
+  private buildThemeProps() {
+    const { theme } = getFlags();
+    if (theme) this.makeGlowTexture();
+    if (theme === "natal") {
+      this.buildFloorInto(0, () => {
+        // trenó estacionado na neve, renas atreladas à frente e o Papai Noel ao lado
+        this.addThemeProp("natal_treno", 15.5, 10, 96, 26);
+        this.addThemeProp("natal_rena", 18.3, 10, 30, 14, 0);
+        this.addThemeProp("natal_rena", 20, 10, 30, 14, 600);
+        this.addThemeProp("natal_noel", 12.8, 10, 24, 16, 1100);
+      });
+      this.buildFloorInto(1, () => {
+        // salão aberto, fora das salas de reunião (a azul só começa na linha 30) e longe das portas
+        this.addThemeProp("natal_arvore", 6, 27, 38, 18);
+        this.addThemeGlow(6, 27);
+      });
+      this.buildFloorInto(2, () => this.addThemeProp("natal_grinch", 23, 52, 28, 16, 300));
+    }
+    if (theme === "anonovo") {
+      this.buildFloorInto(0, () => {
+        this.addThemeProp("anonovo_fogos", 15.5, 5, 40, 14);
+        this.addThemeProp("anonovo_champanhe", 12.8, 10, 54, 18);
+        this.addThemeGlow(12.8, 10, 0.5);
+        this.addYear(18.5 * T, 11 * T, true);
+      });
+      this.buildFloorInto(1, () => {
+        this.addThemeProp("anonovo_champanhe", 6, 27, 54, 18);
+        this.addThemeGlow(6, 27);
+        this.addYear(12 * T, OY * T + 124, false); // pendurado na estante do salão
+      });
+      this.buildFloorInto(2, () => {
+        this.addThemeProp("anonovo_esqueleto", 23, 52, 26, 14, 300);
+        this.addThemeProp("anonovo_esqueleto", 20.8, 52, 26, 14, 1000)?.setFlipX(true); // brindando
+      });
+      this.startFireworks();
+    }
   }
 
   /**
-   * Um enfeite: ancorado pelo PE (origin 0.5,1) na base do tile, profundidade pela
-   * linha do chao (y-sort) e um retangulo invisivel de colisao menor que o desenho —
-   * so a base encosta, como nos tumulos da cripta.
+   * Um enfeite: ancorado pelo PÉ (origin 0.5,1) na base do tile, profundidade pela linha do chão
+   * (y-sort) e colisão menor que o desenho, só na base, como nos túmulos da cripta.
    */
-  private addXmasProp(key: string, c: number, r: number, hbW: number, hbH: number, balanco = -1) {
-    if (!this.textures.exists(key)) return; // asset faltou: ignora em silencio
+  private addThemeProp(key: string, c: number, r: number, hbW: number, hbH: number, sway = -1) {
+    if (!this.textures.exists(key)) return; // asset faltou: ignora em silêncio
     const x = c * T + T / 2;
     const yBase = (r + 1) * T;
     const img = this.add.image(x, yBase, key).setOrigin(0.5, 1).setDepth(yBase);
-    if (balanco >= 0) {
-      // respiro sutil (2px) pra nao parecer adesivo colado no chao
-      this.tweens.add({
-        targets: img,
-        y: { from: yBase, to: yBase - 2 },
-        duration: 1400,
-        delay: balanco,
-        yoyo: true,
-        repeat: -1,
-        ease: "Sine.inOut",
-      });
-    }
-    const hb = this.add.rectangle(x, yBase - hbH / 2, hbW, hbH).setVisible(false);
+    // respiro sutil (2px) pra não parecer adesivo colado no chão
+    if (sway >= 0) this.bob(img, 2, 1400, sway);
+    this.addBlock(x, yBase, hbW, hbH);
+    return img;
+  }
+
+  private bob(img: Phaser.GameObjects.Image, px: number, duration: number, delay: number) {
+    this.tweens.add({ targets: img, y: img.y - px, duration, delay, yoyo: true, repeat: -1, ease: "Sine.inOut" });
+  }
+
+  /** Colisão invisível apoiada na linha do chão. */
+  private addBlock(x: number, yBase: number, w: number, h: number) {
+    const hb = this.add.rectangle(x, yBase - h / 2, w, h).setVisible(false);
     this.physics.add.existing(hb, true);
     this.obstacles.push(hb);
   }
 
-  /** Brilho pulsante das luzes da arvore (usa a textura de luz que a cena ja cria). */
-  private addXmasLuz(c: number, r: number) {
-    if (!this.textures.exists("lightSmall")) return;
-    const luz = this.add
-      .image(c * T + T / 2, (r + 1) * T - 40, "lightSmall")
+  /** Luz de borda suave. A "lightSmall" tem miolo duro, feito pra abrir buraco no escuro da cripta. */
+  private makeGlowTexture() {
+    if (this.textures.exists("softGlow")) return;
+    const tex = this.textures.createCanvas("softGlow", 192, 192);
+    if (!tex) return;
+    const g = tex.context.createRadialGradient(96, 96, 0, 96, 96, 96);
+    g.addColorStop(0, "rgba(255,255,255,0.9)");
+    g.addColorStop(0.4, "rgba(255,255,255,0.35)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    tex.context.fillStyle = g;
+    tex.context.fillRect(0, 0, 192, 192);
+    tex.refresh();
+  }
+
+  /** Brilho dourado pulsante atrás de um enfeite. `power` menor onde o chão já é claro. */
+  private addThemeGlow(c: number, r: number, power = 1) {
+    const light = this.add
+      .image(c * T + T / 2, (r + 1) * T - 40, "softGlow")
       .setBlendMode(Phaser.BlendModes.ADD)
-      .setTint(0xffd36e)
-      .setAlpha(0.35)
+      .setTint(0xffc04d)
       .setDepth((r + 1) * T - 1);
     this.tweens.add({
-      targets: luz,
-      alpha: { from: 0.22, to: 0.5 },
+      targets: light,
+      alpha: { from: 0.35 * power, to: 0.75 * power },
       duration: 1800,
       yoyo: true,
       repeat: -1,
@@ -2966,6 +2995,74 @@ export class OfficeScene extends Phaser.Scene {
     });
   }
 
+  /** O ano em balões dourados: em pé no chão (com cordinha e colisão) ou pendurado na parede. */
+  private addYear(x: number, yBase: number, standing: boolean) {
+    if (!this.textures.exists("anonovo_numeros")) return;
+    const now = new Date();
+    const year = String(now.getFullYear() + (now.getMonth() === 11 ? 1 : 0)); // em dezembro, o que vem
+    const y = standing ? yBase - 28 : yBase;
+    const strings = this.add.graphics().setDepth(yBase - 1).lineStyle(1, 0xf0dca0, 0.8);
+    [...year].forEach((digit, i) => {
+      const dx = x + (i - 1.5) * 28;
+      if (standing) strings.lineBetween(dx, y - 4, x + (dx - x) * 0.7, yBase);
+      const img = this.add.image(dx, y, "anonovo_numeros", Number(digit)).setOrigin(0.5, 1).setDepth(yBase);
+      this.bob(img, 3, 1500, i * 260);
+    });
+    if (standing) this.addBlock(x, yBase, 84, 10);
+  }
+
+  /** Fogos saindo da caixa e abrindo sobre o mar, só enquanto eu estou na praia. */
+  private startFireworks() {
+    const colors = [0xffd36e, 0xff6fae, 0x6ee7ff, 0x9dff8a, 0xc58bff];
+    const launch = () => {
+      if (this.currentFloor !== 0) return;
+      const tint = Phaser.Utils.Array.GetRandom(colors);
+      const x = Phaser.Math.Between(210, 700);
+      const y = Phaser.Math.Between(-50, 60); // sobre o mar; acima da borda do mapa é céu
+      const rocket = this.add
+        .image(16 * T, 4 * T, "flameDot")
+        .setTint(tint)
+        .setScale(0.5)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(9500);
+      this.uiCam?.ignore(rocket);
+      this.tweens.add({
+        targets: rocket,
+        x,
+        y,
+        duration: 650,
+        ease: "Quad.out",
+        onComplete: () => {
+          rocket.destroy();
+          const flash = this.add
+            .image(x, y, "softGlow")
+            .setTint(tint)
+            .setBlendMode(Phaser.BlendModes.ADD)
+            .setAlpha(0.8)
+            .setDepth(9499);
+          const burst = this.add
+            .particles(x, y, "flameDot", {
+              speed: { min: 40, max: 170 },
+              gravityY: 60,
+              scale: { start: 0.75, end: 0.15 },
+              alpha: { start: 1, end: 0, ease: "Quad.in" }, // brilha até quase o fim
+              lifespan: { min: 800, max: 1500 },
+              tint: [tint, tint, 0xffffff],
+              blendMode: "ADD",
+              emitting: false,
+            })
+            .setDepth(9500);
+          this.uiCam?.ignore([flash, burst]);
+          burst.explode(64);
+          this.tweens.add({ targets: flash, alpha: 0, scale: 2, duration: 800, onComplete: () => flash.destroy() });
+          this.time.delayedCall(1550, () => burst.destroy());
+        },
+      });
+    };
+    this.time.addEvent({ delay: 1300, loop: true, callback: launch });
+  }
+
+  /** Coloca um sprite DCSS (monstro/altar) num tile, com leve flutuacao opcional. */
   private addMon(key: string, c: number, r: number, scale: number, float = false) {
     const x = c * T + T / 2;
     const y = r * T + T / 2;
@@ -3156,7 +3253,7 @@ export class OfficeScene extends Phaser.Scene {
     }
     const cam = this.cameras.main;
     cam.removeBounds(); // sem travar nos limites: o player fica sempre centralizado
-    if (f === 0) cam.setBackgroundColor("#2f7fae");
+    if (f === 0) cam.setBackgroundColor(getFlags().theme === "anonovo" ? "#1c2d68" : "#2f7fae"); // cor do mar
     else if (f === 1) cam.setBackgroundColor("#07060d");
     else cam.setBackgroundColor(getFlags().novaEra ? "#0a1626" : "#050409"); // NE: cripta ascendida = azul-tech
   }

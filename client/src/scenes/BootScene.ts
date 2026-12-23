@@ -1,6 +1,6 @@
 import Phaser from "phaser";
 import { CHARACTERS, charKey } from "../characters";
-import { loadConfig, getFlags } from "../net/config";
+import { loadConfig, getFlags, THEME_PROPS, type Theme } from "../net/config";
 import { registerGam } from "../dev/gam";
 
 const WEAPONS = [
@@ -99,31 +99,30 @@ export class BootScene extends Phaser.Scene {
     await loadConfig();
     // Em dev, deixa os flags inspecionaveis no console (window.__gam.flags).
     registerGam({ flags: getFlags, reloadConfig: loadConfig });
-    // Tema de Natal: so AGORA da pra saber se esta ligado (os flags chegam por rede,
-    // depois do preload), entao a arte natalina e baixada sob demanda. Fora da
-    // temporada ninguem baixa isso.
-    if (getFlags().xmas) await this.carregaNatal();
+    // Enfeite da época: só agora dá pra saber qual (os flags chegam por rede, depois do
+    // preload). Fora da época ninguém baixa essa arte.
+    const { theme } = getFlags();
+    if (theme) await this.loadTheme(theme);
     console.log("[BootScene] assets carregados -> seleção", getFlags());
     this.scene.start("select");
   }
 
   /**
-   * Baixa a arte do tema de Natal. NUNCA trava o boot: se algum arquivo faltar, segue
-   * sem ele — a cena testa cada textura antes de usar e cai no visual normal.
+   * Baixa a arte da época. NUNCA trava o boot: se algum arquivo faltar, segue sem ele. A cena
+   * testa cada textura antes de usar e cai no visual normal.
    */
-  private carregaNatal(): Promise<void> {
+  private loadTheme(theme: Exclude<Theme, "">): Promise<void> {
     return new Promise((resolve) => {
-      this.load.image("painted_beach_xmas", "assets/painted/beach_xmas.webp");
-      this.load.image("painted_office_xmas", "assets/painted/office_xmas.webp");
-      this.load.image("painted_crypt_xmas", "assets/painted/crypt_xmas.webp");
-      this.load.image("painted_canopy_xmas", "assets/painted/canopy_xmas.webp");
-      for (const n of ["noel", "rena", "treno", "grinch", "arvore"]) {
-        this.load.image("xmas_" + n, `assets/xmas/${n}.png`);
+      for (const f of ["beach", "office", "crypt", "canopy"]) {
+        this.load.image(`painted_${f}_${theme}`, `assets/painted/${f}_${theme}.webp`);
+      }
+      for (const n of THEME_PROPS[theme]) {
+        const url = `assets/${theme}/${n}.png`;
+        if (n === "numeros") this.load.spritesheet(`${theme}_${n}`, url, { frameWidth: 30, frameHeight: 40 }); // 0 a 9
+        else this.load.image(`${theme}_${n}`, url);
       }
       this.load.once("complete", () => resolve());
-      this.load.on("loaderror", (f: { key?: string }) =>
-        console.warn("[natal] asset faltando:", f?.key),
-      );
+      this.load.on("loaderror", (f: { key?: string }) => console.warn(`[${theme}] asset faltando:`, f?.key));
       this.load.start();
     });
   }
