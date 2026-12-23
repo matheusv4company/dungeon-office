@@ -8,26 +8,20 @@ import type {
 } from "livekit-client";
 import { SERVER_HTTP_URL } from "./room";
 import { getFlags } from "./config";
+import { onDrag, shareStage } from "../ui/stage";
+import { officeRoot } from "../ui/dock";
 
 export type Vec = { x: number; y: number };
 export type MicDevice = { deviceId: string; label: string };
 
-type ShareEntry = {
-  track: RemoteVideoTrack;
-  card: HTMLDivElement;
-  video: HTMLVideoElement;
-  title: HTMLSpanElement;
-  name: string;
-  visible: boolean;
-  minimized: boolean;
-};
+type ShareEntry = { track: RemoteVideoTrack; visible: boolean };
 
 const LS_MIC = "ev_micDeviceId";
 
 /**
  * Voz por proximidade + compartilhamento de tela (LiveKit, sala unica).
  * - Audio: volume por distancia/zona; auto-mute fica a cargo da cena.
- * - Tela: painel flutuante (overlay); inclui a propria tela de quem compartilha.
+ * - Tela: palco dividido com o escritorio (ui/stage.ts) + previa da propria tela.
  * - Microfone: device selecionavel (lembrado em localStorage).
  */
 export class VoiceManager {
@@ -38,7 +32,6 @@ export class VoiceManager {
   // F3: áudio do compartilhamento de tela — FORA do fade de proximidade (toca cheio
   // pra quem está vendo o share; a entrega da track já é gated pelo motor da F1).
   private shareAudioEls = new Map<string, HTMLMediaElement>();
-  private sharePanel?: HTMLDivElement;
   private selfShare?: { card: HTMLDivElement; video: HTMLVideoElement };
   private micDeviceId: string | undefined = (() => {
     try {
@@ -277,7 +270,7 @@ export class VoiceManager {
       const show = shouldShow(id);
       if (show !== s.visible) {
         s.visible = show;
-        s.card.style.display = show ? "block" : "none";
+        shareStage.setVisible(id, show);
       }
     });
     // F3: "quem VÊ o share, ouve o share" — áudio do share muta junto com o card.
@@ -285,16 +278,6 @@ export class VoiceManager {
       const s = this.shares.get(id);
       (el as HTMLAudioElement).muted = !(s?.visible ?? false);
     });
-    this.updatePanelDisplay();
-  }
-
-  /**
-   * Algum compartilhamento de tela esta visivel E expandido? (pra bloquear cliques
-   * "atras" no roster). Minimizado NAO conta — quem minimiza quer usar o escritorio.
-   */
-  hasVisibleShare(): boolean {
-    for (const s of this.shares.values()) if (s.visible && !s.minimized) return true;
-    return false;
   }
 
   speakingIds(): Set<string> {
@@ -316,101 +299,27 @@ export class VoiceManager {
     this.els.clear();
     this.tracks.clear();
     for (const id of [...this.shareAudioEls.keys()]) this.dropShareAudio(id);
-    this.shares.forEach((s) => {
-      try {
-        s.track.detach();
-      } catch {
-        /* ignore */
-      }
-      s.card.remove();
-    });
-    this.shares.clear();
+    for (const id of [...this.shares.keys()]) this.removeShare(id);
     this.selfShare?.card.remove();
     this.selfShare = undefined;
-    this.sharePanel?.remove();
-    this.sharePanel = undefined;
     this.connected = false;
     this.micEnabled = false;
     this.sharing = false;
   }
 
-  // ---- painel de telas (overlay HTML) ----
-
-  private ensureSharePanel(): HTMLDivElement {
-    if (!this.sharePanel) {
-      const p = document.createElement("div");
-      p.style.cssText =
-        "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;" +
-        "display:none;flex-direction:column;align-items:center;max-width:66vw;";
-      document.body.appendChild(p);
-      this.sharePanel = p;
-    }
-    return this.sharePanel;
-  }
-
-  private updatePanelDisplay(): void {
-    if (!this.sharePanel) return;
-    const any = Array.from(this.shares.values()).some((s) => s.visible);
-    this.sharePanel.style.display = any ? "flex" : "none";
-  }
+  // ---- telas dos outros (palco dividido) ----
 
   private addShare(id: string, name: string, track: RemoteVideoTrack): void {
     this.removeShare(id);
-    const panel = this.ensureSharePanel();
-    const card = document.createElement("div");
-    card.style.cssText =
-      "background:#15131d;border:2px solid #5a4a2a;border-radius:10px;padding:8px;" +
-      "margin-bottom:8px;box-shadow:0 6px 24px #000c;display:none;";
-    const header = document.createElement("div");
-    header.style.cssText =
-      "font:13px monospace;color:#f0e6c8;display:flex;justify-content:space-between;" +
-      "align-items:center;gap:12px;margin-bottom:6px;";
-    const title = document.createElement("span");
-    title.textContent =
-      "🖥️ " + name + " está compartilhando" + (this.shareAudioEls.has(id) ? " 🔊" : "");
-    const fsBtn = document.createElement("button");
-    fsBtn.textContent = "⛶ Tela cheia";
-    fsBtn.style.cssText =
-      "font:12px monospace;cursor:pointer;background:#2a7a3a;color:#fff;border:none;" +
-      "border-radius:6px;padding:4px 10px;";
     const video = track.attach() as HTMLVideoElement;
     video.muted = true;
-    video.style.cssText =
-      "display:block;width:760px;max-width:64vw;max-height:64vh;border-radius:6px;" +
-      "background:#000;cursor:pointer;";
-    // minimizar: quem ve pode encolher (some o video, fica so a barra do titulo)
-    const minBtn = document.createElement("button");
-    minBtn.textContent = "🗕";
-    minBtn.title = "Minimizar";
-    minBtn.style.cssText =
-      "font:12px monospace;cursor:pointer;background:#3a3340;color:#fff;border:none;" +
-      "border-radius:6px;padding:4px 10px;";
-    minBtn.onclick = () => {
-      const min = video.style.display !== "none"; // visivel agora -> vai minimizar
-      video.style.display = min ? "none" : "block";
-      fsBtn.style.display = min ? "none" : ""; // "tela cheia" nao faz sentido minimizado
-      minBtn.textContent = min ? "🗖" : "🗕";
-      minBtn.title = min ? "Expandir" : "Minimizar";
-      const e = this.shares.get(id);
-      if (e) e.minimized = min; // minimizado nao bloqueia cliques no roster (hasVisibleShare)
-    };
-    header.append(title, minBtn, fsBtn);
-    const fs = () => {
-      const pr = video.requestFullscreen?.();
-      if (pr && typeof pr.catch === "function") pr.catch(() => {});
-    };
-    fsBtn.onclick = fs;
-    video.onclick = fs;
-    card.append(header, video);
-    panel.appendChild(card);
-    this.shares.set(id, { track, card, video, title, name, visible: false, minimized: false });
+    shareStage.add(id, name, video, this.shareAudioEls.has(id));
+    this.shares.set(id, { track, visible: false });
   }
 
-  /** F3: liga/desliga o indicador 🔊 no card do share (áudio pode chegar antes/depois do vídeo). */
+  /** F3: indicador 🔊 na tela compartilhada (o áudio pode chegar antes ou depois do vídeo). */
   private markShareAudio(id: string, hasAudio: boolean): void {
-    const s = this.shares.get(id);
-    if (!s) return;
-    s.title.textContent = "🖥️ " + s.name + " está compartilhando" + (hasAudio ? " 🔊" : "");
+    shareStage.setAudio(id, hasAudio);
   }
 
   private removeShare(id: string): void {
@@ -421,9 +330,8 @@ export class VoiceManager {
     } catch {
       /* ignore */
     }
-    s.card.remove();
+    shareStage.remove(id);
     this.shares.delete(id);
-    this.updatePanelDisplay();
   }
 
   // ---- self-view: quem compartilha ve a propria tela ----
@@ -437,18 +345,26 @@ export class VoiceManager {
     this.hideSelfShare();
     const card = document.createElement("div");
     card.style.cssText =
-      "position:fixed;right:12px;bottom:12px;z-index:9998;background:#15131d;" +
+      "position:absolute;right:12px;bottom:112px;z-index:8999;background:#15131d;" +
       "border:2px solid #2a7a3a;border-radius:9px;padding:5px;box-shadow:0 4px 16px #000b;";
     const header = document.createElement("div");
     header.style.cssText =
       "font:10px monospace;color:#9fe6b0;margin-bottom:3px;text-align:center;";
-    header.textContent = "🖥️ compartilhando";
+    header.textContent = "⤡ 🖥️ compartilhando";
+    header.title = "Arraste pra mudar o tamanho";
+    header.style.cursor = "nwse-resize";
+    header.style.touchAction = "none";
     const video = track.attach() as HTMLVideoElement;
     video.muted = true;
     video.style.cssText =
-      "display:block;width:180px;max-width:34vw;border-radius:4px;background:#000;";
+      "display:block;width:180px;max-width:80cqw;border-radius:4px;background:#000;";
     card.append(header, video);
-    document.body.appendChild(card);
+    // ancorada embaixo à direita: puxar pra esquerda aumenta
+    onDrag(header, "nwse-resize", (x) => {
+      const w = card.getBoundingClientRect().right - x;
+      video.style.width = `${Math.max(120, Math.min(720, w))}px`;
+    });
+    officeRoot().appendChild(card);
     this.selfShare = { card, video };
   }
 

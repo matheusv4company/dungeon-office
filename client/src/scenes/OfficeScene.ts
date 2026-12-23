@@ -6,6 +6,7 @@ import { VoiceManager } from "../net/voice";
 import { KanbanBoard } from "../ui/kanban";
 import { VaultPanel, type EntryPub } from "../ui/vault";
 import { AtasPanel, type AtaView } from "../ui/atas";
+import { Dock, noFocus, officeRoot } from "../ui/dock";
 import { loadMember } from "../auth/login";
 import { getFlags, getVaultEnabled } from "../net/config";
 import { COLLISION } from "../mapCollision";
@@ -13,6 +14,7 @@ import { playProxChime, playHitSound, playDeathSound } from "../audio/chime";
 import { SpeechScribe } from "../net/scribe";
 import { daysToDue } from "../util/overdue";
 
+const HUD_NARROW = 860; // abaixo disso o HUD do topo compacta (mesma medida do index.html)
 const T = 32;
 const COLS = 30;
 const SPEED = 170;
@@ -132,7 +134,7 @@ export class OfficeScene extends Phaser.Scene {
   private proxChimeAt = new Map<string, { at: number; entered: boolean }>();
   private voiceNonce = ""; // F1 hardening: nonce de uso da sessão pro /token do LiveKit
   private shareAudioHintShown = false; // F3: dica de share com som (1x por sessão)
-  private emoteBar?: HTMLDivElement; // F7: barra de emojis (DOM)
+  private dock?: Dock; // barra de ícones + emojis (DOM, centro inferior)
   // ---- F8: escriba de reuniões ----
   private scribe?: SpeechScribe;
   private scribePaused = false; // pausa PESSOAL da transcrição (botão no badge)
@@ -147,11 +149,10 @@ export class OfficeScene extends Phaser.Scene {
 
   // voz
   private voice = new VoiceManager();
-  private voiceBtn?: Phaser.GameObjects.Text;
-  private shareBtn?: Phaser.GameObjects.Text;
-  private micBtn?: Phaser.GameObjects.Text;
   private micMenu?: HTMLDivElement;
   private lastSharing = false;
+  private voiceBusy = false; // connect em andamento: ignora cliques repetidos
+  private shareBusy = false;
   private voiceOn = false;
   private lastMic = false;
   private sessionId = "";
@@ -164,7 +165,6 @@ export class OfficeScene extends Phaser.Scene {
   private reconnecting = false;
 
   // levantar a mao (pedir pra falar)
-  private handBtn?: Phaser.GameObjects.Text;
   private handRaised = false;
   private handKey?: Phaser.Input.Keyboard.Key;
   private localHand?: Phaser.GameObjects.Text;
@@ -196,11 +196,8 @@ export class OfficeScene extends Phaser.Scene {
   private lastPosAt = new Map<string, number>(); // sid -> ms do ultimo update de posicao (frescor)
   private lastVoiceRecalc = 0; // throttle do recalculo dirigido por update de posicao (WS)
   private kanban?: KanbanBoard; // gestor de tarefas (overlay)
-  private gestorBtn?: Phaser.GameObjects.Text;
   private vault?: VaultPanel; // Central de Senhas (cofre — overlay)
-  private vaultBtn?: Phaser.GameObjects.Text;
   private atas?: AtasPanel; // 📋 Atas das reuniões (overlay)
-  private atasBtn?: Phaser.GameObjects.Text;
 
   // HP / dano / morte
   private dead = false;
@@ -215,6 +212,7 @@ export class OfficeScene extends Phaser.Scene {
 
   // camera/zoom — HUD fica numa camera propria pra NAO escalar com o zoom
   private uiCam?: Phaser.Cameras.Scene2D.Camera;
+  private instr?: Phaser.GameObjects.Text; // dica de controles (topo)
   private hudLayer?: Phaser.GameObjects.Layer;
   private callToast?: HTMLDivElement;
   private onResizeRef?: (g: Phaser.Structs.Size) => void;
@@ -257,9 +255,6 @@ export class OfficeScene extends Phaser.Scene {
     this.myOverdue = 0;
     this.progressEl?.remove();
     this.progressEl = undefined;
-    this.voiceBtn = undefined;
-    this.shareBtn = undefined;
-    this.micBtn = undefined;
     this.micMenu?.remove();
     this.micMenu = undefined;
     this.callToast?.remove();
@@ -271,10 +266,10 @@ export class OfficeScene extends Phaser.Scene {
     this.lastMic = false;
     this.rosterHeader = undefined;
     this.rosterRows = [];
+    this.instr = undefined;
     this.localRing = undefined;
     this.meetingBadge = undefined;
     this.reconnectBadge = undefined;
-    this.handBtn = undefined;
     this.handRaised = false;
     this.localHand = undefined;
     this.lastHandsSig = "";
@@ -293,12 +288,10 @@ export class OfficeScene extends Phaser.Scene {
     this.personMenuClose?.(); // fecha + remove o listener (nao so o no DOM)
     this.kanban?.destroy();
     this.kanban = undefined;
-    this.gestorBtn = undefined;
     this.atas?.destroy();
     this.atas = undefined;
-    this.atasBtn = undefined;
-    this.emoteBar?.remove();
-    this.emoteBar = undefined;
+    this.dock?.destroy();
+    this.dock = undefined;
     this.scribe?.setActive(false);
     this.scribeBadge?.remove();
     this.scribeBadge = undefined;
@@ -310,7 +303,6 @@ export class OfficeScene extends Phaser.Scene {
     this.scribeOutbox = "";
     this.vault?.destroy();
     this.vault = undefined;
-    this.vaultBtn = undefined;
     this.dead = false;
     this.myHp = 100;
     this.myMaxHp = 100;
@@ -535,7 +527,9 @@ export class OfficeScene extends Phaser.Scene {
       .setDepth(UI_DEPTH);
 
     // ---- HUD em camera propria + zoom no scroll ----
+    this.instr = instr;
     this.setupUiCameraAndZoom([instr]);
+    this.fitHud();
     this.setupTouchControls(); // joystick + botão de fogo (só no toque)
 
     // ---- clima do escritório (F5) + progresso (F6) + multiplayer ----
@@ -568,7 +562,8 @@ export class OfficeScene extends Phaser.Scene {
       this.kanban = undefined;
       this.vault?.destroy();
       this.vault = undefined;
-      this.vaultBtn = undefined;
+      this.dock?.destroy();
+      this.dock = undefined;
       if (this.onResizeRef) {
         this.scale.off(Phaser.Scale.Events.RESIZE, this.onResizeRef);
         this.onResizeRef = undefined;
@@ -600,13 +595,6 @@ export class OfficeScene extends Phaser.Scene {
 
     try {
       const room = await joinOffice({ name, charId: this.charIndex, x, y, authToken: this.authToken });
-      this.setupVoiceButton();
-      this.setupShareButton();
-      this.setupGestorButton();
-      this.setupVaultButton(); // 🔐 Central de Senhas (só cria o botão se o cofre estiver ligado)
-      this.setupAtasButton(); // 📋 Atas das reuniões
-      this.setupMicButton();
-      this.setupHandButton();
       this.wireRoom(room, name, x, y);
       console.log("[net] conectado:", room.sessionId);
     } catch (e) {
@@ -651,7 +639,7 @@ export class OfficeScene extends Phaser.Scene {
     this.setupKanban(room);
     this.setupVault(room);
     this.setupAtas(room);
-    this.setupEmoteBar();
+    this.setupDock();
     // F7 (V2): emoji flutuante em cima do autor (o servidor valida whitelist + rate limit)
     room.onMessage("emote", (m: { sid?: string; e?: string }) => {
       if (this.room !== room) return;
@@ -838,25 +826,6 @@ export class OfficeScene extends Phaser.Scene {
     if (wasOpen) this.kanban.open(false);
   }
 
-  private setupGestorButton() {
-    if (this.gestorBtn) return;
-    const btn = this.add
-      .text(this.scale.width - 16, 88, "📋 Gestor de tarefas", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#4a3a5a",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.gestorBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", () => this.kanban?.toggle());
-  }
-
   /** (Re)cria a Central de Senhas ligada à sala atual (rebind em reconexão). Só se o cofre
    *  estiver operável no servidor (VAULT_KEY presente). Espelha o cuidado do setupKanban. */
   private setupVault(room: Room) {
@@ -909,44 +878,6 @@ export class OfficeScene extends Phaser.Scene {
       this.atas?.onList(Array.isArray(m?.atas) ? m.atas : []);
     });
     if (wasOpen) this.atas.open();
-  }
-
-  private setupAtasButton() {
-    if (this.atasBtn || !getFlags().meetingScribe) return;
-    const btn = this.add
-      .text(this.scale.width - 16, 232, "📋 Atas", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#2a5a46",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.atasBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", () => this.atas?.toggle());
-  }
-
-  private setupVaultButton() {
-    if (this.vaultBtn || !getVaultEnabled()) return; // só mostra o botão se o cofre estiver ligado
-    const btn = this.add
-      .text(this.scale.width - 16, 196, "🔐 Central de Senhas", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#4a3a5a",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.vaultBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", () => this.vault?.toggle());
   }
 
   private handleDisconnect(name: string, x: number, y: number) {
@@ -1069,111 +1000,87 @@ export class OfficeScene extends Phaser.Scene {
     }
   }
 
-  private setupVoiceButton() {
-    if (this.voiceBtn) return;
-    let busy = false;
-    const btn = this.add
-      .text(this.scale.width - 16, 16, "🎙️ Ativar voz", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#2a7a3a",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.voiceBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        if (!this.voice.connected) {
-          btn.setText("🎙️ conectando…").setBackgroundColor("#555");
-          await this.voice.connect(this.sessionId, loadSelection().name || "Convidado", this.voiceNonce);
-          this.fixVoiceIdentity();
-        }
-        this.voiceOn = !this.voiceOn;
-        await this.voice.setMicEnabled(this.voiceOn);
-      } catch (e) {
-        console.warn("[voz] indisponível", e);
-        btn.setText("🎙️ voz indisponível").setBackgroundColor("#7a2a2a");
-        busy = false;
-        return;
-      }
-      busy = false;
-      this.lastMic = this.voice.micEnabled;
-      this.updateVoiceBtn();
-    });
+  /** Barra de ícones embaixo, no centro. Singleton: sobrevive às reconexões da sala. */
+  private setupDock() {
+    if (this.dock) return;
+    const d = new Dock();
+    this.dock = d;
+    d.add("voice", "🎙️", "Ativar voz", () => void this.toggleVoice());
+    d.add("mic", "⚙️", "Escolher microfone", () => void this.toggleMicMenu());
+    d.add("share", "🖥️", "Compartilhar tela", () => void this.toggleShare());
+    d.add("hand", "✋", "Levantar a mão (H)", () => this.toggleHand());
+    d.separator();
+    d.add("gestor", "📋", "Gestor de tarefas", () => this.kanban?.toggle());
+    if (getVaultEnabled()) d.add("vault", "🔐", "Central de Senhas", () => this.vault?.toggle());
+    if (getFlags().meetingScribe) d.add("atas", "📝", "Atas das reuniões", () => this.atas?.toggle());
+    if (getFlags().emotes) d.addEmotes(EMOTE_LIST, (e) => this.room?.send("emote", { e }));
+    this.updateVoiceBtn();
+    this.updateShareBtn();
+    this.updateHandBtn();
   }
 
-  private setupShareButton() {
-    if (this.shareBtn) return;
-    let busy = false;
-    const btn = this.add
-      .text(this.scale.width - 16, 52, "🖥️ Compartilhar tela", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#33445a",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.shareBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        if (!this.voice.connected) {
-          btn.setText("🖥️ conectando…").setBackgroundColor("#555");
-          await this.voice.connect(this.sessionId, loadSelection().name || "Convidado", this.voiceNonce);
-          this.fixVoiceIdentity();
-        }
-        if (!this.voice.sharing) {
-          // F3: dica de como ter SOM no share (o picker do navegador abre em seguida)
-          if (getFlags().shareAudio && !this.shareAudioHintShown) {
-            this.shareAudioHintShown = true;
-            this.showToast(
-              "💡 Pra compartilhar COM SOM: escolha \"Guia do Chrome\" e marque \"Compartilhar áudio da guia\"",
-              "#33445a",
-              6000,
-            );
-          }
-          await this.voice.startScreenShare();
-        } else await this.voice.stopScreenShare();
-      } catch (e) {
-        console.warn("[share] erro", e);
+  private async toggleVoice() {
+    if (this.voiceBusy) return;
+    this.voiceBusy = true;
+    try {
+      if (!this.voice.connected) {
+        this.dock?.set("voice", "Conectando a voz…", "busy");
+        await this.voice.connect(this.sessionId, loadSelection().name || "Convidado", this.voiceNonce);
+        this.fixVoiceIdentity();
       }
-      busy = false;
-      this.lastSharing = this.voice.sharing;
-      this.updateShareBtn();
-    });
+      this.voiceOn = !this.voiceOn;
+      await this.voice.setMicEnabled(this.voiceOn);
+      this.lastMic = this.voice.micEnabled;
+      this.updateVoiceBtn();
+    } catch (e) {
+      console.warn("[voz] indisponível", e);
+      // sem texto no botão, a falha precisa aparecer em algum lugar
+      this.dock?.set("voice", "Voz indisponível. Clique pra tentar de novo", "error");
+      this.showToast("🎙️ Não consegui ativar a voz. Tente de novo.", "#7a2a2a", 3500);
+    } finally {
+      this.voiceBusy = false;
+    }
+  }
+
+  private async toggleShare() {
+    if (this.shareBusy) return;
+    this.shareBusy = true;
+    try {
+      if (!this.voice.connected) {
+        this.dock?.set("share", "Conectando…", "busy");
+        await this.voice.connect(this.sessionId, loadSelection().name || "Convidado", this.voiceNonce);
+        this.fixVoiceIdentity();
+      }
+      if (!this.voice.sharing) {
+        // F3: dica de como ter SOM no share (o picker do navegador abre em seguida)
+        if (getFlags().shareAudio && !this.shareAudioHintShown) {
+          this.shareAudioHintShown = true;
+          this.showToast(
+            "💡 Pra compartilhar COM SOM: escolha \"Guia do Chrome\" e marque \"Compartilhar áudio da guia\"",
+            "#33445a",
+            6000,
+          );
+        }
+        await this.voice.startScreenShare();
+      } else await this.voice.stopScreenShare();
+    } catch (e) {
+      console.warn("[share] erro", e);
+      this.showToast("🖥️ Não consegui compartilhar a tela. Tente de novo.", "#7a2a2a", 3500);
+    }
+    this.shareBusy = false;
+    this.lastSharing = this.voice.sharing;
+    this.updateShareBtn();
   }
 
   private updateShareBtn() {
-    if (!this.shareBtn) return;
-    if (this.voice.sharing) {
-      this.shareBtn.setText("🖥️ Compartilhando — parar").setBackgroundColor("#2a7a3a");
-    } else {
-      this.shareBtn.setText("🖥️ Compartilhar tela").setBackgroundColor("#33445a");
-    }
+    if (this.voice.sharing) this.dock?.set("share", "Parar de compartilhar", "on");
+    else this.dock?.set("share", "Compartilhar tela");
   }
 
   private updateVoiceBtn() {
-    if (!this.voiceBtn) return;
-    if (!this.voiceOn) {
-      this.voiceBtn.setText("🎙️ Ativar voz").setBackgroundColor("#2a7a3a");
-    } else if (this.voice.micEnabled) {
-      this.voiceBtn.setText("🎙️ Voz ativa — transmitindo").setBackgroundColor("#2a7a3a");
-    } else {
-      this.voiceBtn.setText("🔈 Voz ativa — em espera (sozinho)").setBackgroundColor("#7a6a2a");
-    }
+    if (!this.voiceOn) this.dock?.set("voice", "Ativar voz", "off");
+    else if (this.voice.micEnabled) this.dock?.set("voice", "Voz ativa, transmitindo. Clique pra desligar", "on");
+    else this.dock?.set("voice", "Voz ativa, em espera (ninguém perto). Clique pra desligar", "wait");
   }
 
   private updateMeetingBadge(inMeeting: boolean) {
@@ -1204,7 +1111,7 @@ export class OfficeScene extends Phaser.Scene {
     if (!getFlags().climate || this.climateEl) return; // desligado -> sem badge nem nuvem
     const el = document.createElement("div");
     el.style.cssText =
-      "position:fixed;top:40px;left:50%;transform:translateX(-50%);z-index:9998;display:flex;" +
+      "position:absolute;top:40px;z-index:8998;display:flex;" + // na horizontal: CSS .ev-climate
       "align-items:center;gap:8px;background:#15131dcc;border:1px solid #3a3550;border-radius:999px;" +
       "padding:5px 12px;font:12px system-ui,Segoe UI;color:#e8e0c8;box-shadow:0 4px 16px #0007;";
     const label = document.createElement("span");
@@ -1215,8 +1122,10 @@ export class OfficeScene extends Phaser.Scene {
       "font:11px system-ui;cursor:pointer;border:none;border-radius:999px;background:#b9892a;" +
       "color:#15131d;padding:4px 10px;font-weight:700;";
     btn.onclick = () => this.callBackup();
+    noFocus(btn);
+    el.className = "ev-climate";
     el.append(label, btn);
-    document.body.appendChild(el);
+    officeRoot().appendChild(el);
     this.climateEl = el;
     this.climateLabel = label;
     this.recomputeClimate();
@@ -1262,11 +1171,12 @@ export class OfficeScene extends Phaser.Scene {
     if (!getFlags().progression || this.progressEl) return;
     const el = document.createElement("div");
     el.style.cssText =
-      "position:fixed;left:12px;bottom:12px;z-index:9998;background:#15131dcc;border:1px solid #3a3550;" +
+      "position:absolute;left:12px;z-index:8998;background:#15131dcc;border:1px solid #3a3550;" +
       "border-radius:10px;padding:7px 11px;font:12px system-ui,Segoe UI;color:#e8e0c8;" +
       "box-shadow:0 4px 16px #0007;min-width:150px;max-width:230px;";
     el.innerHTML = `<div style="opacity:.6">⭐ seu progresso aparece aqui</div>`;
-    document.body.appendChild(el);
+    el.className = "ev-progress"; // `bottom` vem do CSS: sobe quando o escritório está estreito
+    officeRoot().appendChild(el);
     this.progressEl = el;
   }
 
@@ -1310,11 +1220,10 @@ export class OfficeScene extends Phaser.Scene {
         players.push({ id, name: String(p.name), hand });
       });
     }
-    // cabecalho
-    const headerTxt = `👥 Online: ${players.length}  ·  clique num nome pra chamar`;
+    // cabecalho (o texto sai do fitHud, no fim: depende do numero de linhas e da largura)
     if (!this.rosterHeader) {
       this.rosterHeader = this.add
-        .text(12, 44, headerTxt, {
+        .text(12, 44, "", {
           fontFamily: "monospace",
           fontSize: "12px",
           color: "#e8e0c8",
@@ -1324,8 +1233,6 @@ export class OfficeScene extends Phaser.Scene {
         .setScrollFactor(0)
         .setDepth(UI_DEPTH);
       this.hudLayer?.add(this.rosterHeader);
-    } else {
-      this.rosterHeader.setText(headerTxt);
     }
     // uma linha clicavel por pessoa (clicar = chamar; ✋ = mao levantada)
     this.rosterRows.forEach((t) => t.destroy());
@@ -1351,21 +1258,22 @@ export class OfficeScene extends Phaser.Scene {
         row.on("pointerover", () => row.setColor("#ffd34d"));
         row.on("pointerout", () => row.setColor("#e8e0c8"));
         row.on("pointerdown", () => {
-          // com um compartilhamento de tela na frente, clicar "atras" no nome
-          // chamava a pessoa sem querer (enquanto tentava maximizar). Ignora.
-          if (this.voice.hasVisibleShare()) return;
+          // tela compartilhada em TELA CHEIA cobre o escritório, mas o Phaser ouve o
+          // clique na janela: sem isto, clicar no vídeo chamava quem está "atrás" dele.
+          if (document.fullscreenElement) return;
           this.openPersonMenu(pl.id, pl.name);
         });
       }
       this.rosterRows.push(row);
       y += 22;
     }
+    this.fitHud();
   }
 
   private showReconnecting(on: boolean) {
     if (on && !this.reconnectBadge) {
       this.reconnectBadge = this.add
-        .text(this.scale.width / 2, this.scale.height - 30, "🔌 Reconectando…", {
+        .text(this.scale.width / 2, this.scale.height - 112, "🔌 Reconectando…", {
           fontFamily: "monospace",
           fontSize: "14px",
           color: "#ffffff",
@@ -1381,7 +1289,7 @@ export class OfficeScene extends Phaser.Scene {
       this.reconnectBadge = undefined;
     }
     if (this.reconnectBadge) {
-      this.reconnectBadge.setPosition(this.scale.width / 2, this.scale.height - 30);
+      this.reconnectBadge.setPosition(this.scale.width / 2, this.scale.height - 112);
     }
   }
 
@@ -1409,12 +1317,31 @@ export class OfficeScene extends Phaser.Scene {
       (_p: Phaser.Input.Pointer, _o: Phaser.GameObjects.GameObject[], _dx: number, dy: number) => {
         const cam = this.cameras.main;
         const next = dy > 0 ? cam.zoom * 0.9 : cam.zoom / 0.9;
-        cam.setZoom(Phaser.Math.Clamp(next, 0.6, 2.2));
+        this.setCamZoom(next);
       },
     );
 
-    this.onResizeRef = (g: Phaser.Structs.Size) => ui.setSize(g.width, g.height);
+    this.onResizeRef = (g: Phaser.Structs.Size) => {
+      ui.setSize(g.width, g.height);
+      this.fitHud();
+    };
     this.scale.on(Phaser.Scale.Events.RESIZE, this.onResizeRef);
+  }
+
+  /** Escritório estreito (dividido com uma tela): some com a dica e encurta o cabeçalho. */
+  private fitHud() {
+    if (!this.isTouch) this.instr?.setVisible(this.scale.width >= HUD_NARROW);
+    this.rosterHeader?.setText(this.rosterTitle());
+  }
+
+  private rosterTitle(): string {
+    const n = `👥 Online: ${this.rosterRows.length}`;
+    return this.scale.width >= HUD_NARROW ? `${n}  ·  clique num nome pra chamar` : n;
+  }
+
+  /** Zoom com limites; numa coluna estreita dá pra afastar até caber o mapa na largura. */
+  private setCamZoom(z: number) {
+    this.cameras.main.setZoom(Phaser.Math.Clamp(z, Math.min(0.6, this.scale.width / (COLS * T)), 2.2));
   }
 
   // ---------- controles de toque (joystick + fogo + pinça) ----------
@@ -1504,50 +1431,12 @@ export class OfficeScene extends Phaser.Scene {
     const dist = Phaser.Math.Distance.Between(pts[0].x, pts[0].y, pts[1].x, pts[1].y);
     if (this.pinchPrev > 0 && dist > 0) {
       const cam = this.cameras.main;
-      cam.setZoom(Phaser.Math.Clamp((cam.zoom * dist) / this.pinchPrev, 0.6, 2.2));
+      this.setCamZoom((cam.zoom * dist) / this.pinchPrev);
     }
     this.pinchPrev = dist;
   }
 
   // ---------- selecao de microfone ----------
-
-  private setupMicButton() {
-    if (this.micBtn) return;
-    const btn = this.add
-      .text(this.scale.width - 16, 124, "⚙️ Microfone", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#444",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.micBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", () => void this.toggleMicMenu());
-  }
-
-  private setupHandButton() {
-    if (this.handBtn) return;
-    const btn = this.add
-      .text(this.scale.width - 16, 160, "✋ Levantar a mão", {
-        fontFamily: "monospace",
-        fontSize: "14px",
-        color: "#ffffff",
-        backgroundColor: "#4a4a6a",
-        padding: { x: 9, y: 6 },
-      })
-      .setOrigin(1, 0)
-      .setScrollFactor(0)
-      .setDepth(UI_DEPTH)
-      .setInteractive({ useHandCursor: true });
-    this.handBtn = btn;
-    this.hudLayer?.add(btn);
-    btn.on("pointerdown", () => this.toggleHand());
-  }
 
   /** Alterna "mao levantada" e avisa o servidor (todos veem). */
   private toggleHand() {
@@ -1557,12 +1446,8 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private updateHandBtn() {
-    if (!this.handBtn) return;
-    if (this.handRaised) {
-      this.handBtn.setText("✋ Baixar a mão").setBackgroundColor("#2a7a3a");
-    } else {
-      this.handBtn.setText("✋ Levantar a mão").setBackgroundColor("#4a4a6a");
-    }
+    if (this.handRaised) this.dock?.set("hand", "Baixar a mão (H)", "on");
+    else this.dock?.set("hand", "Levantar a mão (H)");
   }
 
   private async toggleMicMenu() {
@@ -1575,9 +1460,9 @@ export class OfficeScene extends Phaser.Scene {
     if (this.micMenu) return; // corrida: outro clique ja abriu
     const menu = document.createElement("div");
     menu.style.cssText =
-      "position:fixed;top:124px;right:16px;z-index:9999;background:#15131d;" +
+      "position:absolute;bottom:112px;left:50%;transform:translateX(-50%);z-index:9999;background:#15131d;" +
       "border:2px solid #5a4a2a;border-radius:10px;padding:8px;min-width:240px;" +
-      "max-width:80vw;font:13px monospace;color:#f0e6c8;box-shadow:0 6px 24px #000c;";
+      "max-width:calc(100% - 16px);max-height:50vh;overflow-y:auto;font:13px monospace;color:#f0e6c8;box-shadow:0 6px 24px #000c;";
     const title = document.createElement("div");
     title.textContent = "🎙️ Escolha o microfone";
     title.style.cssText = "margin-bottom:6px;color:#9fe6b0;";
@@ -1607,12 +1492,11 @@ export class OfficeScene extends Phaser.Scene {
         void this.voice.setMicDevice(m.deviceId);
         this.micMenu?.remove();
         this.micMenu = undefined;
-        const short = m.label.length > 16 ? m.label.slice(0, 16) + "…" : m.label;
-        this.micBtn?.setText("⚙️ " + short);
+        this.dock?.set("mic", `Microfone: ${m.label}`);
       };
       menu.appendChild(row);
     }
-    document.body.appendChild(menu);
+    officeRoot().appendChild(menu);
     this.micMenu = menu;
   }
 
@@ -1633,7 +1517,7 @@ export class OfficeScene extends Phaser.Scene {
     this.personMenuClose?.(); // fecha o anterior DE VERDADE (tira o listener tambem)
     const box = document.createElement("div");
     box.style.cssText =
-      "position:fixed;left:16px;top:118px;z-index:10000;background:#15131d;" +
+      "position:absolute;left:16px;top:118px;z-index:10000;background:#15131d;" +
       "border:2px solid #caa44a;border-radius:12px;padding:10px 12px;min-width:190px;" +
       "font:13px monospace;color:#f0e6c8;box-shadow:0 8px 30px #000d;";
     const title = document.createElement("div");
@@ -1662,7 +1546,7 @@ export class OfficeScene extends Phaser.Scene {
     const go = mkBtn("🏃 Ir até ele", "#2a7a3a", () => this.goToPlayer(sid));
     const cancel = mkBtn("✕ Cancelar", "#3a3340", () => {});
     box.append(title, call, go, cancel);
-    document.body.appendChild(box);
+    officeRoot().appendChild(box);
     this.personMenu = box;
     this.personMenuClose = close;
     const onOutside = (e: PointerEvent) => {
@@ -1691,7 +1575,7 @@ export class OfficeScene extends Phaser.Scene {
     this.callToast?.remove();
     const box = document.createElement("div");
     box.style.cssText =
-      "position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:10000;" +
+      "position:fixed;left:50%;bottom:120px;transform:translateX(-50%);z-index:10000;" +
       "background:#15131d;border:2px solid #caa44a;border-radius:12px;padding:12px 16px;" +
       "font:14px monospace;color:#f0e6c8;box-shadow:0 8px 30px #000d;text-align:center;";
     const msg = document.createElement("div");
@@ -1746,7 +1630,7 @@ export class OfficeScene extends Phaser.Scene {
     t.style.cssText =
       // z-index ACIMA do kanban (10000) e dos modais (10052): o toast de erro de entrega
       // aparece com o board aberto — que é exatamente onde a entrega acontece (review final)
-      "position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:10090;" +
+      "position:fixed;left:50%;bottom:120px;transform:translateX(-50%);z-index:10090;" +
       `background:${bg};color:#fff;font:14px monospace;padding:8px 14px;border-radius:8px;` +
       "box-shadow:0 6px 24px #000a;pointer-events:none;";
     document.body.appendChild(t);
@@ -3319,14 +3203,14 @@ export class OfficeScene extends Phaser.Scene {
     if (!this.scribeBadge) {
       const b = document.createElement("div");
       b.style.cssText =
-        "position:fixed;top:76px;left:50%;transform:translateX(-50%);z-index:9000;" +
+        "position:absolute;top:76px;left:50%;transform:translateX(-50%);z-index:9000;" +
         "font:12px monospace;color:#fff;background:#15131dd9;border:1px solid #3a3550;" +
         "border-radius:14px;padding:5px 12px;cursor:pointer;";
       b.onclick = () => {
         this.scribePaused = !this.scribePaused;
         this.lastScribeEval = 0; // re-avalia já
       };
-      document.body.appendChild(b);
+      officeRoot().appendChild(b);
       this.scribeBadge = b;
     }
     const txt =
@@ -3340,29 +3224,6 @@ export class OfficeScene extends Phaser.Scene {
               ? "📋 reunião com ata automática — ative a voz pra entrar na ata"
               : "📋 ata automática: use Chrome/Edge pra sua fala ser transcrita";
     if (this.scribeBadge.textContent !== txt) this.scribeBadge.textContent = txt;
-  }
-
-  /** F7 (V2): barra fixa de emojis (DOM, bottom-center). Singleton; só com o flag on. */
-  private setupEmoteBar(): void {
-    if (this.emoteBar || !getFlags().emotes) return;
-    const bar = document.createElement("div");
-    // no touch, sobe pra não cobrir a zona de spawn do joystick (review final)
-    const bottom = this.isTouch ? "96px" : "12px";
-    bar.style.cssText =
-      `position:fixed;bottom:${bottom};left:50%;transform:translateX(-50%);z-index:9000;` +
-      "display:flex;gap:2px;background:#15131dcc;border:1px solid #3a3550;border-radius:22px;" +
-      "padding:5px 9px;";
-    for (const e of EMOTE_LIST) {
-      const b = document.createElement("button");
-      b.textContent = e;
-      b.title = "Reagir";
-      b.style.cssText =
-        "font-size:20px;background:none;border:none;cursor:pointer;padding:2px 5px;line-height:1;";
-      b.onclick = () => this.room?.send("emote", { e });
-      bar.appendChild(b);
-    }
-    document.body.appendChild(bar);
-    this.emoteBar = bar;
   }
 
   /** F7 (V2): renderiza o emoji flutuando em cima do personagem do autor. */
@@ -3690,14 +3551,7 @@ export class OfficeScene extends Phaser.Scene {
       this.voice.applyShareVisibility(() => false); // share (video+audio) some/muta junto
     }
 
-    if (this.voiceBtn) this.voiceBtn.setPosition(this.scale.width - 16, 16);
-    if (this.shareBtn) this.shareBtn.setPosition(this.scale.width - 16, 52);
-    if (this.gestorBtn) this.gestorBtn.setPosition(this.scale.width - 16, 88);
-    if (this.micBtn) this.micBtn.setPosition(this.scale.width - 16, 124);
-    if (this.handBtn) this.handBtn.setPosition(this.scale.width - 16, 160);
-    if (this.vaultBtn) this.vaultBtn.setPosition(this.scale.width - 16, 196);
-    if (this.atasBtn) this.atasBtn.setPosition(this.scale.width - 16, 232);
-    if (this.fireBtn) this.fireBtn.setPosition(this.scale.width - 22, this.scale.height - 22);
+    if (this.fireBtn) this.fireBtn.setPosition(this.scale.width - 22, this.scale.height - 112);
     if (this.isTouch) this.handlePinch();
     if (this.voice.sharing !== this.lastSharing) {
       this.lastSharing = this.voice.sharing;
