@@ -87,11 +87,12 @@ export class Dock {
     this.bar.appendChild(s);
   }
 
-  set(id: string, label: string, state: DockState = "idle"): void {
+  set(id: string, label: string, state: DockState = "idle", icon = ""): void {
     const b = this.btns.get(id);
     if (!b) return;
     b.setAttribute("aria-label", label);
     b.dataset.state = state;
+    if (icon) b.textContent = icon;
   }
 
   /** Fileira de emojis, logo acima dos ícones. */

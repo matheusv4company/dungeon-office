@@ -83,6 +83,7 @@ const NOBODY = "(sem responsável)";
 const DAILY_MAX_MS = 3 * 3_600_000; // esqueceram aberta: encerra sozinha
 
 const MAX_BATCH = 60; // tarefas por envio
+const STATUSES = new Set(["", "busy", "lunch"]);
 const DRAW_KINDS = new Set(["laser", "pen", "end"]);
 const DRAW_PER_SECOND = 45; // o cliente manda até 20 pedaços por segundo
 const MAX_RECURRING = 200;
@@ -224,12 +225,30 @@ export class OfficeRoom extends Room<OfficeState> {
       const caller = this.state.players.get(client.sessionId);
       const target = this.clients.find((c) => c.sessionId === to);
       if (!caller || !target) return;
+      const tp = this.state.players.get(to);
       target.send("called", {
         from: client.sessionId,
         name: caller.name,
         x: caller.x,
         y: caller.y,
+        quiet: tp?.status === "busy", // ocupado: aparece na tela, sem barulho
       });
+      // quem chamou fica sabendo que talvez não venha resposta agora
+      if (tp && (tp.status || tp.away)) {
+        client.send("call:status", { name: tp.name, status: tp.status, statusText: tp.statusText, away: tp.away });
+      }
+    });
+
+    this.onMessage("status:set", (client, msg: { status?: string; text?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      const status = String(msg?.status ?? "");
+      if (!p || !STATUSES.has(status)) return;
+      p.status = status;
+      p.statusText = String(msg?.text ?? "").trim().slice(0, 40);
+    });
+    this.onMessage("away:set", (client, msg: { away?: boolean }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (p) p.away = !!msg?.away;
     });
 
     // "Levantar a mao": marca/desmarca pedido pra falar (visivel a todos).
@@ -300,6 +319,7 @@ export class OfficeRoom extends Room<OfficeState> {
         t.size = SIZES.has(String(msg?.size)) ? String(msg.size) : "";
         t.clientWeight = WEIGHTS.has(Number(msg?.clientWeight)) ? Number(msg.clientWeight) : 100;
         if (msg?.repeat) this.setRepeat(client, t, String(msg.repeat));
+        this.notifyAssigned(client, [t]);
         this.persistBoard();
       },
     );
@@ -343,7 +363,10 @@ export class OfficeRoom extends Room<OfficeState> {
         // so quando MUDOU: o modal sempre manda os dois campos, e editar o titulo de um card
         // antigo nao pode devolver pra lista um cliente que foi removido
         if (t.client !== before.client) this.register(this.state.clientColors, t.client);
-        if (t.assignee !== before.assignee) this.register(this.state.memberColors, t.assignee);
+        if (t.assignee !== before.assignee) {
+          this.register(this.state.memberColors, t.assignee);
+          this.notifyAssigned(client, [t]);
+        }
         if (COLS.has(String(msg?.col)) && msg.col !== t.col) {
           // trocou de coluna pelo modal: vai pro fim da coluna nova
           this.markColumn(t, String(msg.col)); // carimba ANTES de sobrescrever
@@ -521,16 +544,18 @@ export class OfficeRoom extends Room<OfficeState> {
     // ---------- várias de uma vez, modelos e repetições ----------
     this.onMessage("task:createMany", (client, msg: { items?: NewTask[] }) => {
       const items = (Array.isArray(msg?.items) ? msg.items : []).slice(0, MAX_BATCH);
-      let made = 0;
+      const made: Task[] = [];
       for (const it of items) {
         const title = String(it?.title ?? "").trim();
         if (!title) continue;
         const { desc, assignee, client: who, due } = it; // só estes: o resto vem do navegador
         const t = this.addTask({ title, desc, assignee, client: who, due });
         if (it.repeat) this.setRepeat(client, t, String(it.repeat));
-        made++;
+        made.push(t);
       }
-      if (made) this.persistBoard();
+      if (!made.length) return;
+      this.notifyAssigned(client, made);
+      this.persistBoard();
     });
     this.onMessage("plan:get", (client) => this.sendPlan(client));
     this.onMessage("template:save", (client, msg: { id?: string; name?: string; text?: string }) => {
@@ -1414,6 +1439,18 @@ export class OfficeRoom extends Room<OfficeState> {
     this.register(this.state.clientColors, t.client);
     this.register(this.state.memberColors, t.assignee);
     return t;
+  }
+
+  /** Avisa quem está online e recebeu tarefa de outra pessoa. Na daily, não: todos estão vendo. */
+  private notifyAssigned(by: Client, tasks: Task[]) {
+    if (this.state.dailyStart) return;
+    const from = this.state.players.get(by.sessionId);
+    for (const c of this.clients) {
+      const me = this.state.players.get(c.sessionId)?.memberId;
+      if (!me || me === from?.memberId) continue;
+      const mine = tasks.filter((t) => normId(t.assignee) === me && t.col !== "feito");
+      if (mine.length) c.send("task:assigned", { by: from?.name ?? "", title: mine[0].title, n: mine.length });
+    }
   }
 
   /** Modelos e repetições valem pro time todo: convidado sem PIN não mexe. */

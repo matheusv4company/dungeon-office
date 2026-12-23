@@ -170,6 +170,12 @@ export class VoiceManager {
     }
   }
 
+  /** Minha tela, enquanto eu apresento. */
+  selfShareTrack(): MediaStreamTrack | undefined {
+    if (!this.sharing) return undefined;
+    return this.room?.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack?.mediaStreamTrack;
+  }
+
   getMicDeviceId(): string | undefined {
     return this.micDeviceId;
   }

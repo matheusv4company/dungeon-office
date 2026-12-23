@@ -21,6 +21,8 @@ export type Person = {
   speaking: boolean;
   micOn: boolean;
   hand: boolean;
+  status: string; // ícone de quem não está livre; "" = livre
+  note: string; // "Ocupado: gravando até 15h"
 };
 
 type Card = {
@@ -44,7 +46,8 @@ const LS_PEOPLE = "ev_stagePeople";
 const DEFAULT_PEOPLE = 116; // altura da fileira de pessoas, em px
 const DEFAULT_RATIO: Record<Axis, number> = { x: 0.66, y: 0.45 };
 
-function injectStyles(): void {
+/** Também usado pela janelinha flutuante, que copia este visual. */
+export function injectStageStyles(): void {
   if (document.getElementById(STYLE_ID)) return;
   const s = document.createElement("style");
   s.id = STYLE_ID;
@@ -139,6 +142,48 @@ export function onDrag(
   });
 }
 
+/** Um quadro por pessoa. Cada um só é tocado quando algo dele muda: dá pra chamar por frame. */
+export class PeopleRow {
+  private els = new Map<string, { el: HTMLDivElement; sig: string }>();
+
+  constructor(private root: HTMLElement) {}
+
+  set(list: Person[]): void {
+    const seen = new Set<string>();
+    for (const p of list) {
+      seen.add(p.id);
+      let e = this.els.get(p.id);
+      if (!e) {
+        const el = document.createElement("div");
+        el.className = "st-person";
+        for (const c of ["av", "nm", "fl"]) {
+          const x = document.createElement("div");
+          x.className = c;
+          el.appendChild(x);
+        }
+        this.root.appendChild(el);
+        e = { el, sig: "" };
+        this.els.set(p.id, e);
+      }
+      const sig = `${p.name}|${p.charId}|${p.speaking}|${p.micOn}|${p.hand}|${p.status}|${p.note}`;
+      if (sig === e.sig) continue;
+      e.sig = sig;
+      const [av, nm, fl] = e.el.children as unknown as HTMLElement[];
+      // endereço completo: na janelinha flutuante um relativo não resolve
+      av.style.backgroundImage = `url("${new URL(`assets/chars/char${p.charId}.png`, document.baseURI).href}")`;
+      nm.textContent = p.name;
+      fl.textContent = `${p.status}${p.hand ? "✋" : ""}${p.micOn ? "" : "🔇"}`;
+      e.el.title = [p.name, p.note, p.micOn ? "" : "microfone desligado"].filter(Boolean).join(" · ");
+      e.el.classList.toggle("speaking", p.speaking);
+    }
+    this.els.forEach((e, id) => {
+      if (seen.has(id)) return;
+      e.el.remove();
+      this.els.delete(id);
+    });
+  }
+}
+
 class ShareStage {
   /** A área do escritório mudou de tamanho (o jogo precisa se remedir). */
   onLayout?: () => void;
@@ -146,12 +191,12 @@ class ShareStage {
   private app?: HTMLElement;
   private stage!: HTMLElement;
   private people!: HTMLDivElement;
-  private peopleEls = new Map<string, { el: HTMLDivElement; sig: string }>();
+  private row!: PeopleRow;
   private ratio: Record<Axis, number> = { ...DEFAULT_RATIO };
 
   private mount(): void {
     if (this.app) return;
-    injectStyles();
+    injectStageStyles();
     this.app = document.getElementById("app")!;
     this.stage = document.getElementById("stage")!;
     window.addEventListener("resize", () => this.placeMinis());
@@ -182,6 +227,7 @@ class ShareStage {
   private mountPeople(): void {
     this.people = document.createElement("div");
     this.people.className = "st-people";
+    this.row = new PeopleRow(this.people);
     const d = document.createElement("div");
     d.className = "st-div st-row-div h";
     d.dataset.people = "";
@@ -212,39 +258,9 @@ class ShareStage {
     return this.app?.classList.contains("split") ?? false;
   }
 
-  /** Chamado por frame: cada quadro só é tocado quando algo dele muda. */
+  /** Chamado por frame. */
   setPeople(list: Person[]): void {
-    const seen = new Set<string>();
-    for (const p of list) {
-      seen.add(p.id);
-      let e = this.peopleEls.get(p.id);
-      if (!e) {
-        const el = document.createElement("div");
-        el.className = "st-person";
-        for (const c of ["av", "nm", "fl"]) {
-          const x = document.createElement("div");
-          x.className = c;
-          el.appendChild(x);
-        }
-        this.people.appendChild(el);
-        e = { el, sig: "" };
-        this.peopleEls.set(p.id, e);
-      }
-      const sig = `${p.name}|${p.charId}|${p.speaking}|${p.micOn}|${p.hand}`;
-      if (sig === e.sig) continue;
-      e.sig = sig;
-      const [av, nm, fl] = e.el.children as unknown as HTMLElement[];
-      av.style.backgroundImage = `url("assets/chars/char${p.charId}.png")`;
-      nm.textContent = p.name;
-      fl.textContent = `${p.hand ? "✋" : ""}${p.micOn ? "" : "🔇"}`;
-      e.el.title = p.micOn ? p.name : `${p.name} (microfone desligado)`;
-      e.el.classList.toggle("speaking", p.speaking);
-    }
-    this.peopleEls.forEach((e, id) => {
-      if (seen.has(id)) return;
-      e.el.remove();
-      this.peopleEls.delete(id);
-    });
+    this.row.set(list);
   }
 
   private axis(): Axis {

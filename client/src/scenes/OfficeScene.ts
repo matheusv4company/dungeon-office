@@ -6,7 +6,10 @@ import { VoiceManager } from "../net/voice";
 import { KanbanBoard } from "../ui/kanban";
 import { VaultPanel, type EntryPub, type VaultLogEntry } from "../ui/vault";
 import { AtasPanel, type AtaView } from "../ui/atas";
-import { Dock, noFocus, officeRoot } from "../ui/dock";
+import { Dock, noFocus, officeRoot, type DockState } from "../ui/dock";
+import { MiniWindow } from "../ui/mini";
+import { notifier } from "../ui/notify";
+import { Presence, statusIcon, statusLine, type Seen } from "../ui/presence";
 import { shareStage, type Person } from "../ui/stage";
 import { drawHub, type DrawMsg } from "../ui/draw";
 import { autoHex } from "../ui/taskview";
@@ -154,6 +157,8 @@ export class OfficeScene extends Phaser.Scene {
   private voice = new VoiceManager();
   private micMenu?: HTMLDivElement;
   private lastSharing = false;
+  private presence?: Presence; // meu status e os avisos do computador
+  private mini?: MiniWindow; // janelinha por cima das outras janelas
   private voiceBusy = false; // connect em andamento: ignora cliques repetidos
   private shareBusy = false;
   private voiceOn = false;
@@ -295,6 +300,7 @@ export class OfficeScene extends Phaser.Scene {
     this.atas = undefined;
     this.dock?.destroy();
     this.dock = undefined;
+    this.dropPresence();
     this.scribe?.setActive(false);
     this.scribeBadge?.remove();
     this.scribeBadge = undefined;
@@ -567,6 +573,7 @@ export class OfficeScene extends Phaser.Scene {
       this.vault = undefined;
       this.dock?.destroy();
       this.dock = undefined;
+      this.dropPresence();
       if (this.onResizeRef) {
         this.scale.off(Phaser.Scale.Events.RESIZE, this.onResizeRef);
         this.onResizeRef = undefined;
@@ -643,6 +650,7 @@ export class OfficeScene extends Phaser.Scene {
     this.setupVault(room);
     this.setupAtas(room);
     this.setupDock();
+    this.presence?.announce();
     // F7 (V2): emoji flutuante em cima do autor (o servidor valida whitelist + rate limit)
     // laser e caneta: a cor sai do nome, então é a mesma na tela de todo mundo
     drawHub.me = room.sessionId;
@@ -690,7 +698,19 @@ export class OfficeScene extends Phaser.Scene {
       if (this.leaving || this.dead || this.room !== room) return;
       this.handleDisconnect(name, x, y);
     });
-    room.onMessage("called", (m: { from: string; name: string; x: number; y: number }) => {
+    room.onMessage("call:status", (m: Seen & { name?: string }) => {
+      if (this.room !== room) return;
+      const wait = m.status === "busy" ? "O aviso chegou sem barulho." : "O aviso fica esperando na tela.";
+      this.showToast(`${statusIcon(m)} ${String(m.name ?? "")} · ${statusLine(m)}. ${wait}`, "#4a3a5a", 5000);
+    });
+    room.onMessage("task:assigned", (m: { by?: string; title?: string; n?: number }) => {
+      if (this.room !== room) return;
+      const n = Number(m?.n ?? 1);
+      const text = `📋 ${String(m?.by || "Alguém")} te passou ${n > 1 ? `${n} tarefas` : `"${String(m?.title ?? "")}"`}`;
+      this.showToast(text, "#33445a", 5000);
+      notifier.push(text, "task", this.presence?.busy);
+    });
+    room.onMessage("called", (m: { from: string; name: string; x: number; y: number; quiet?: boolean }) => {
       if (this.room !== room) return;
       this.onCalled(m);
     });
@@ -781,11 +801,9 @@ export class OfficeScene extends Phaser.Scene {
       const n = Number(m?.count ?? 0);
       const names = (m?.names ?? []).join(", ");
       this.kanban?.setPendingAccess(n);
-      this.showToast(
-        `🔑 ${n === 1 ? "1 pessoa espera" : `${n} pessoas esperam`} a sua aprovação (${names}${n > 3 ? "…" : ""}). Veja em Gestor › Acessos`,
-        "#4a3a5a",
-        8000,
-      );
+      const who = `${n === 1 ? "1 pessoa espera" : `${n} pessoas esperam`} a sua aprovação (${names}${n > 3 ? "…" : ""})`;
+      this.showToast(`🔑 ${who}. Veja em Gestor › Acessos`, "#4a3a5a", 8000);
+      notifier.push(`🔑 ${who}`, "access", this.presence?.busy);
     });
     room.onMessage("vault:denied", () => {
       if (this.room !== room) return;
@@ -794,13 +812,14 @@ export class OfficeScene extends Phaser.Scene {
     // F5: alguém pediu reforço pro time (cooperação) — toast pra todos os outros.
     room.onMessage("daily:started", (m: { by?: string }) => {
       if (this.room !== room || this.kanban?.isOpen()) return; // aberto: o gestor já entra sozinho
-      this.playBeep();
-      this.invite(`☀️ ${String(m?.by ?? "Alguém")} começou a daily`, "Entrar", () => this.kanban?.open(false), 60_000);
+      this.ring(`☀️ ${String(m?.by ?? "Alguém")} começou a daily`, "daily", "Entrar", () => this.kanban?.open(false), 60_000);
     });
     room.onMessage("help:called", (m: { name?: string }) => {
       if (this.room !== room) return;
-      this.playBeep();
-      this.showToast(`🆘 ${String(m?.name ?? "Alguém")} pediu reforço!`, "#b9892a", 3000);
+      const text = `🆘 ${String(m?.name ?? "Alguém")} pediu reforço!`;
+      if (!this.presence?.busy) this.playBeep();
+      this.showToast(text, "#b9892a", 3000);
+      notifier.push(text, "help", this.presence?.busy);
     });
     // F6: meu progresso (privado) — re-hidratado no join e atualizado a cada entrega creditada.
     room.onMessage(
@@ -841,6 +860,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.refreshRoster();
     this.showReconnecting(false);
+    this.time.delayedCall(8000, () => this.offerNotifications());
   }
 
   /** (Re)cria o gestor de tarefas ligado a sala atual (rebind em reconexao). */
@@ -1054,6 +1074,8 @@ export class OfficeScene extends Phaser.Scene {
     d.add("mic", "⚙️", "Escolher microfone", () => void this.toggleMicMenu());
     d.add("share", "🖥️", "Compartilhar tela", () => void this.toggleShare());
     d.add("hand", "✋", "Levantar a mão (H)", () => this.toggleHand());
+    d.add("status", "🟢", "Seu status", () => this.presence?.toggleMenu());
+    if (MiniWindow.supported) d.add("mini", "📌", "Janelinha por cima das outras janelas", () => void this.toggleMini());
     d.separator();
     d.add("gestor", "📋", "Gestor de tarefas", () => this.kanban?.toggle());
     if (getVaultEnabled()) d.add("vault", "🔐", "Central de Senhas", () => this.vault?.toggle());
@@ -1062,6 +1084,62 @@ export class OfficeScene extends Phaser.Scene {
     this.updateVoiceBtn();
     this.updateShareBtn();
     this.updateHandBtn();
+    this.presence = new Presence({
+      send: (type, msg) => this.room?.send(type, msg),
+      changed: () => this.updateStatusBtn(),
+      toast: (text) => this.showToast(text, "#2f3b4d", 4500),
+    });
+    this.updateStatusBtn();
+    this.mini = new MiniWindow({
+      tick: () => {
+        if (document.hidden) this.syncMic(); // com a aba escondida o update() para
+      },
+      me: () => this.sessionId,
+      people: () => this.peopleNearMe(),
+      mic: () => {
+        const { state } = this.voiceState();
+        const label = state === "on" ? "🎙️ Transmitindo" : state === "wait" ? "🎙️ Em espera, ninguém perto" : "🔇 Ativar voz";
+        return { label, state };
+      },
+      toggleMic: () => void this.toggleVoice(),
+      hand: () => this.handRaised,
+      toggleHand: () => this.toggleHand(),
+      shared: () => this.voice.selfShareTrack(),
+      changed: () => {
+        const open = !!this.mini?.isOpen;
+        this.dock?.set("mini", open ? "Fechar a janelinha" : "Janelinha por cima das outras janelas", open ? "on" : "idle");
+      },
+    });
+  }
+
+  private dropPresence() {
+    this.presence?.destroy();
+    this.presence = undefined;
+    this.mini?.close();
+    this.mini = undefined;
+  }
+
+  private updateStatusBtn() {
+    const b = this.presence?.button;
+    if (b) this.dock?.set("status", b.label, "idle", b.icon);
+  }
+
+  private async toggleMini() {
+    try {
+      await this.mini?.toggle();
+    } catch (e) {
+      console.warn("[janelinha]", e);
+      this.showToast("📌 O navegador não deixou abrir a janelinha.", "#7a2a2a", 3500);
+    }
+  }
+
+  /** Uma vez só por navegador: oferece os avisos do computador a quem é do time. */
+  private offerNotifications() {
+    if (!this.authToken || !notifier.supported || notifier.permission !== "default") return;
+    if (localStorage.getItem("ev_notifyAsked") || this.callToast || !this.room) return;
+    localStorage.setItem("ev_notifyAsked", "1");
+    const text = "🔔 Quer que o computador avise quando te chamarem, mesmo com o escritório em outra aba?";
+    this.invite(text, "Ativar", () => void notifier.turnOn(), 30_000);
   }
 
   private async toggleVoice() {
@@ -1122,10 +1200,15 @@ export class OfficeScene extends Phaser.Scene {
     else this.dock?.set("share", "Compartilhar tela");
   }
 
+  private voiceState(): { label: string; state: DockState } {
+    if (!this.voiceOn) return { label: "Ativar voz", state: "off" };
+    if (this.voice.micEnabled) return { label: "Voz ativa, transmitindo. Clique pra desligar", state: "on" };
+    return { label: "Voz ativa, em espera (ninguém perto). Clique pra desligar", state: "wait" };
+  }
+
   private updateVoiceBtn() {
-    if (!this.voiceOn) this.dock?.set("voice", "Ativar voz", "off");
-    else if (this.voice.micEnabled) this.dock?.set("voice", "Voz ativa, transmitindo. Clique pra desligar", "on");
-    else this.dock?.set("voice", "Voz ativa, em espera (ninguém perto). Clique pra desligar", "wait");
+    const { label, state } = this.voiceState();
+    this.dock?.set("voice", label, state);
   }
 
   private updateMeetingBadge(inMeeting: boolean) {
@@ -1257,12 +1340,13 @@ export class OfficeScene extends Phaser.Scene {
     const state = this.room?.state as unknown as
       | { players?: { forEach(cb: (p: any, id: string) => void): void } }
       | undefined;
-    const players: Array<{ id: string; name: string; hand: boolean }> = [];
+    const players: Array<{ id: string; name: string; hand: boolean; icon: string }> = [];
+    const meetings = this.meetingZones();
     // `state.players` pode ainda nao existir logo apos entrar (1o sync nao chegou).
     if (state?.players) {
       state.players.forEach((p: any, id: string) => {
         const hand = id === this.sessionId ? this.handRaised : !!p.handRaised;
-        players.push({ id, name: String(p.name), hand });
+        players.push({ id, name: String(p.name), hand, icon: this.rosterIcon(id, p, meetings) });
       });
     }
     // cabecalho (o texto sai do fitHud, no fim: depende do numero de linhas e da largura)
@@ -1285,7 +1369,7 @@ export class OfficeScene extends Phaser.Scene {
     let y = 70;
     for (const pl of players) {
       const me = pl.id === this.sessionId;
-      const hand = pl.hand ? "✋ " : "";
+      const hand = `${pl.icon ? `${pl.icon} ` : ""}${pl.hand ? "✋ " : ""}`;
       const txt = me ? `» ${hand}${pl.name} (você)` : `📣 ${hand}${pl.name}`;
       const row = this.add
         .text(14, y, txt, {
@@ -1313,6 +1397,41 @@ export class OfficeScene extends Phaser.Scene {
       y += 22;
     }
     this.fitHud();
+  }
+
+  /** Salas de reunião com duas pessoas ou mais. */
+  private meetingZones(): Set<number> {
+    const count = new Map<number, number>();
+    const add = (x: number, y: number) => {
+      const z = zoneAt(x, y);
+      if (z >= 0) count.set(z, (count.get(z) ?? 0) + 1);
+    };
+    add(this.player.x, this.player.y);
+    const state = this.room?.state as unknown as { players?: { get(id: string): any } } | undefined;
+    this.remotes.forEach((_r, sid) => {
+      const p = state?.players?.get(sid);
+      if (p) add(p.x, p.y);
+    });
+    return new Set([...count].filter(([, n]) => n > 1).map(([z]) => z));
+  }
+
+  /** Status da pessoa na lista; sem status, 👥 se está em reunião. */
+  private rosterIcon(id: string, p: Seen & { x: number; y: number }, meetings: Set<number>): string {
+    const me = id === this.sessionId;
+    const icon = statusIcon(me ? (this.presence?.mine ?? {}) : p);
+    const z = me ? zoneAt(this.player.x, this.player.y) : zoneAt(p.x, p.y);
+    return icon || (meetings.has(z) ? "👥" : "");
+  }
+
+  /** Nome flutuante: status, título do nível e, embaixo, o recado. */
+  private setTag(label: Phaser.GameObjects.Text, name: string, level: unknown, p: Seen) {
+    const title = getFlags().cosmetics && typeof level === "number" ? cosmeticTitle(level) : "";
+    const icon = statusIcon(p);
+    const note = String(p.statusText ?? "");
+    const text = `${icon ? `${icon} ` : ""}${title}${name}${note ? `\n${note.length > 28 ? `${note.slice(0, 27)}…` : note}` : ""}`;
+    if (label.text === text) return;
+    // duas linhas crescem pra cima, sem cobrir a cabeça
+    label.setAlign("center").setText(text).setOrigin(0.5, note ? 0.72 : 0.5);
   }
 
   private showReconnecting(on: boolean) {
@@ -1587,10 +1706,18 @@ export class OfficeScene extends Phaser.Scene {
       };
       return b;
     };
+    const seen = (this.room.state as any).players?.get(sid) as Seen | undefined;
+    box.appendChild(title);
+    if (seen && statusLine(seen)) {
+      const st = document.createElement("div");
+      st.textContent = `${statusIcon(seen)} ${statusLine(seen)}`.trim();
+      st.style.cssText = "margin:-4px 0 8px;font-size:12px;color:#cfc7e6;max-width:230px;";
+      box.appendChild(st);
+    }
     const call = mkBtn("📣 Chamar", "#33445a", () => this.callPlayer(sid));
     const go = mkBtn("🏃 Ir até ele", "#2a7a3a", () => this.goToPlayer(sid));
     const cancel = mkBtn("✕ Cancelar", "#3a3340", () => {});
-    box.append(title, call, go, cancel);
+    box.append(call, go, cancel);
     officeRoot().appendChild(box);
     this.personMenu = box;
     this.personMenuClose = close;
@@ -1615,9 +1742,21 @@ export class OfficeScene extends Phaser.Scene {
     this.teleportNear(tp.x, tp.y);
   }
 
-  private onCalled(m: { name: string; x: number; y: number }) {
-    this.playBeep();
-    this.invite(`📣 ${m.name} está te chamando!`, "🏃 Ir até", () => this.teleportNear(m.x, m.y), 20_000);
+  private onCalled(m: { name: string; x: number; y: number; quiet?: boolean }) {
+    this.ring(`📣 ${m.name} está te chamando!`, "call", "🏃 Ir até", () => this.teleportNear(m.x, m.y), 20_000);
+  }
+
+  /** Chama a atenção onde a pessoa estiver: tela, som, janelinha e aviso do computador. */
+  private ring(text: string, tag: string, okLabel: string, onOk: () => void, ms: number) {
+    const quiet = !!this.presence?.busy;
+    if (!quiet) this.playBeep();
+    this.invite(text, okLabel, onOk, ms);
+    this.mini?.alert(text, okLabel, () => {
+      this.callToast?.remove();
+      this.callToast = undefined;
+      onOk();
+    }, ms);
+    notifier.push(text, tag, quiet);
   }
 
   /** Convite com ação ("Ir até", "Entrar na daily"). Um por vez: o novo substitui o anterior. */
@@ -1645,7 +1784,9 @@ export class OfficeScene extends Phaser.Scene {
       "border-radius:8px;padding:7px 14px;";
     const close = () => {
       box.remove();
-      if (this.callToast === box) this.callToast = undefined;
+      if (this.callToast !== box) return;
+      this.callToast = undefined;
+      this.mini?.clearAlert();
     };
     go.onclick = () => {
       onOk();
@@ -3299,9 +3440,71 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** F2: aviso sonoro "alguém chegou/saiu do alcance da voz", com cooldown por pessoa. */
+  /** Eu e quem está no meu alcance de conversa agora (tela dividida e janelinha). */
+  private peopleNearMe(): Person[] {
+    const speaking = this.voice.connected ? this.voice.speakingIds() : null;
+    const mine = this.presence?.mine ?? {};
+    const people: Person[] = [
+      {
+        id: this.sessionId,
+        name: `${this.myName} (você)`,
+        charId: this.charIndex,
+        speaking: !!speaking?.has(this.sessionId),
+        micOn: this.voice.micEnabled,
+        hand: this.handRaised,
+        status: statusIcon(mine),
+        note: statusLine(mine),
+      },
+    ];
+    const state = this.room?.state as unknown as { players?: { get(id: string): any } } | undefined;
+    const self = { x: this.player.x, y: this.player.y };
+    const myZone = zoneAt(self.x, self.y);
+    this.remotes.forEach((_r, sid) => {
+      const sp = state?.players?.get(sid);
+      if (!sp || !this.canReach(sid, sp, self, myZone)) return;
+      people.push({
+        id: sid,
+        name: String(sp.name),
+        charId: Number(sp.charId) || 0,
+        speaking: !!speaking?.has(sid),
+        micOn: this.voice.isMicOn(sid),
+        hand: !!sp.handRaised,
+        status: statusIcon(sp),
+        note: statusLine(sp),
+      });
+    });
+    return people;
+  }
+
+  /** Auto-mute por privacidade: só transmite se alguém pode me ouvir. */
+  private syncMic() {
+    const state = this.room?.state as unknown as { players?: { get(id: string): any } } | undefined;
+    if (!this.voice.connected || !state?.players) return;
+    const self = { x: this.player.x, y: this.player.y };
+    const myZone = zoneAt(self.x, self.y);
+    let audible = false;
+    this.remotes.forEach((_r, sid) => {
+      if (audible) return;
+      const sp = state.players?.get(sid);
+      // saida (meu mic): SEM trava de frescor — ver canReach. Um engasgo na minha
+      // conexao nao pode me silenciar pra quem esta do meu lado.
+      if (sp && this.canReach(sid, sp, self, myZone, false)) audible = true;
+    });
+    // enquanto eu apresento o board (stream), mantenho o mic ligado mesmo que o
+    // auto-mute nao detecte alguem "alcancavel" — quem esta longe ainda e barrado
+    // no ganho do ouvinte. Sem isso, clicar em "stream" no gestor me mutava.
+    const streamingBoard = this.kanban?.isStreaming() ?? false;
+    const wantMic = this.voiceOn && (audible || streamingBoard);
+    if (wantMic !== this.voice.micEnabled) void this.voice.setMicEnabled(wantMic);
+    if (this.voice.micEnabled !== this.lastMic) {
+      this.lastMic = this.voice.micEnabled;
+      this.updateVoiceBtn();
+    }
+  }
+
   private proxChime(sid: string, entered: boolean): void {
     if (!sid || sid === this.sessionId) return;
-    if (!getFlags().proxSound) return;
+    if (!getFlags().proxSound || this.presence?.busy) return;
     const now = performance.now();
     // anti-flap POR DIREÇÃO: só suprime repetição do MESMO evento (enter→enter). A
     // transição oposta (entrou e saiu em <2s) sempre toca — senão o aviso mente.
@@ -3384,6 +3587,7 @@ export class OfficeScene extends Phaser.Scene {
     body.velocity.normalize().scale(SPEED);
 
     const moving = left || right || up || down;
+    if (moving) this.presence?.moved();
     let dir = this.lastDir;
     if (left) dir = 2;
     else if (right) dir = 3;
@@ -3478,12 +3682,12 @@ export class OfficeScene extends Phaser.Scene {
         // F8: cosmético do meu avatar (título no nome + tint de prestígio) — só muda no level-change
         if (getFlags().cosmetics && typeof meState.level === "number" && meState.level !== this.myCosLevel) {
           this.myCosLevel = meState.level;
-          this.nameLabel.setText(cosmeticTitle(meState.level) + this.myName);
           const tint = cosmeticTint(meState.level);
           if (tint !== null) this.player.setTint(tint);
           else this.player.clearTint();
         }
       }
+      this.setTag(this.nameLabel, this.myName, meState?.level, this.presence?.mine ?? {});
       this.remotes.forEach((r, sid) => {
         const p = state.players?.get(sid);
         if (!p) return;
@@ -3500,6 +3704,7 @@ export class OfficeScene extends Phaser.Scene {
           r.sprite.setFrame(IDLE_FRAME[p.dir] ?? FRAME.downIdle);
         }
         r.label.setPosition(r.sprite.x, r.sprite.y - 30).setVisible(vis);
+        this.setTag(r.label, r.name, p.level, p);
         r.ring
           .setPosition(r.sprite.x, r.sprite.y + 16)
           .setDepth(r.sprite.y - 1)
@@ -3513,7 +3718,6 @@ export class OfficeScene extends Phaser.Scene {
         // F8: cosmético do remoto (título no nome + tint) — glória pública, só muda no level-change
         if (getFlags().cosmetics && typeof p.level === "number" && p.level !== r.cosLevel) {
           r.cosLevel = p.level;
-          r.label.setText(cosmeticTitle(p.level) + r.name);
           const tint = cosmeticTint(p.level);
           if (tint !== null) r.sprite.setTint(tint);
           else r.sprite.clearTint();
@@ -3522,11 +3726,12 @@ export class OfficeScene extends Phaser.Scene {
         this.updateHpBar(r.hpBg, r.hpFill, r.sprite.x, r.sprite.y - 44, r.hp, rMax, r.dmgAt, this.time.now, vis);
       });
 
-      // se alguem levantou/baixou a mao, atualiza o roster (sem refazer a cada frame)
-      let handsSig = this.handRaised ? "me," : "";
+      // mão, status ou reunião de alguém mudou: atualiza a lista (sem refazer a cada frame)
+      const meetings = this.meetingZones();
+      let handsSig = `${this.handRaised}${this.rosterIcon(this.sessionId, this.player, meetings)}`;
       this.remotes.forEach((_r, sid) => {
         const p = state.players?.get(sid);
-        if (p?.handRaised) handsSig += sid + ",";
+        if (p) handsSig += `,${sid}${p.handRaised ? "✋" : ""}${this.rosterIcon(sid, p, meetings)}`;
       });
       if (handsSig !== this.lastHandsSig) {
         this.lastHandsSig = handsSig;
@@ -3569,30 +3774,7 @@ export class OfficeScene extends Phaser.Scene {
       }
 
       if (shareStage.isOpen()) {
-        // quadros da tela dividida: eu + quem está no meu alcance de conversa agora
-        const people: Person[] = [
-          {
-            id: this.sessionId,
-            name: `${this.myName} (você)`,
-            charId: this.charIndex,
-            speaking: !!speaking?.has(this.sessionId),
-            micOn: this.voice.micEnabled,
-            hand: this.handRaised,
-          },
-        ];
-        this.remotes.forEach((_r, sid) => {
-          const sp = state.players?.get(sid);
-          if (!sp || !this.canReach(sid, sp, self, myZone)) return;
-          people.push({
-            id: sid,
-            name: String(sp.name),
-            charId: Number(sp.charId) || 0,
-            speaking: !!speaking?.has(sid),
-            micOn: this.voice.isMicOn(sid),
-            hand: !!sp.handRaised,
-          });
-        });
-        shareStage.setPeople(people);
+        shareStage.setPeople(this.peopleNearMe());
       }
 
       if (this.voice.connected) {
@@ -3600,25 +3782,7 @@ export class OfficeScene extends Phaser.Scene {
         // que roda tambem nos caminhos de 2o plano; ver review V2)
         this.recomputeVoiceProximity();
 
-        // auto-mute por privacidade: so transmite se alguem pode te ouvir
-        let audible = false;
-        this.remotes.forEach((_r, sid) => {
-          if (audible) return;
-          const sp = state.players?.get(sid);
-          // saida (meu mic): SEM trava de frescor — ver canReach. Um engasgo na minha
-          // conexao nao pode me silenciar pra quem esta do meu lado.
-          if (sp && this.canReach(sid, sp, self, myZone, false)) audible = true;
-        });
-        // enquanto eu apresento o board (stream), mantenho o mic ligado mesmo que o
-        // auto-mute nao detecte alguem "alcancavel" — quem esta longe ainda e barrado
-        // no ganho do ouvinte. Sem isso, clicar em "stream" no gestor me mutava.
-        const streamingBoard = this.kanban?.isStreaming() ?? false;
-        const wantMic = this.voiceOn && (audible || streamingBoard);
-        if (wantMic !== this.voice.micEnabled) void this.voice.setMicEnabled(wantMic);
-        if (this.voice.micEnabled !== this.lastMic) {
-          this.lastMic = this.voice.micEnabled;
-          this.updateVoiceBtn();
-        }
+        this.syncMic();
       }
     } else if (this.voice.connected) {
       // Sem estado do jogo (reconectando ao Colyseus): NAO congelar os volumes.

@@ -24,7 +24,7 @@ const MAX_POINTS = 600;
 const MAX_STROKES = 40;
 
 const STYLE_ID = "draw-styles";
-function injectStyles(): void {
+export function injectDrawStyles(): void {
   if (document.getElementById(STYLE_ID)) return;
   const s = document.createElement("style");
   s.id = STYLE_ID;
@@ -79,7 +79,7 @@ export class DrawLayer {
     readonly share: string,
     private video: HTMLVideoElement,
   ) {
-    injectStyles();
+    injectDrawStyles();
     this.el.className = "dl-view";
     this.el.append(video, this.canvas);
     const mk = (tool: Tool, icon: string, tip: string) => {
